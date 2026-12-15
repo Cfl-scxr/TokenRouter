@@ -275,7 +275,7 @@ func initializeApplication(ctx context.Context, cfg *config.Config, info BuildIn
 	geminiPrecheck := provideGeminiPrecheck(geminiQuotaService, usageLogRepository)
 	gemini := provideGeminiSelection(reads, shared, cfg, geminiPrecheck)
 	openAIWSStateStore := provideOpenAIResponseState(gatewayCache)
-	modelTransientState := provideSelectionModelTransient()
+	modelTransientState := provideSelectionModelTransient(cfg)
 	proxyStreamCircuit := provideSelectionProxyCircuit(cfg)
 	compatible := provideCompatibleSelection(generic, gemini, reads, shared, cfg, openAIWSStateStore, quotaSettingsCache, runtimeBlockState, modelTransientState, proxyStreamCircuit, appSchedulerSharedState, appSelectionFreeQuotaGates)
 	diagnostics := provideProviderDiagnostics(admin, groupAdmin, concurrencyService, generic, compatible, appSchedulerSharedState)

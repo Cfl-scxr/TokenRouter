@@ -135,8 +135,13 @@ func selectionOptions(cfg *config.Config) selection.Options {
 }
 
 // provideSelectionModelTransient constructs shared model-transient state using
-// its default capacity.
-func provideSelectionModelTransient() *provider.ModelTransientState {
+// its default capacity. The optional disabled-cooldown mode keeps failure
+// observations for execution feedback while leaving waiting and retry to the
+// outer request.
+func provideSelectionModelTransient(cfg *config.Config) *provider.ModelTransientState {
+	if cfg != nil && cfg.Gateway.ModelTransientCooldownDisabled {
+		return provider.NewModelTransientStateWithoutCooldown(0)
+	}
 	return provider.NewModelTransientState(0)
 }
 

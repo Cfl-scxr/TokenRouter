@@ -83,6 +83,10 @@ type ModelTransientState struct {
 	// maxEntries limits retained pairs. The constructor and zero-value failure
 	// recording use the default capacity when this value is nonpositive.
 	maxEntries int
+	// cooldownDisabled keeps failure streaks and admission bookkeeping while
+	// suppressing every derived pause. Managed recovery needs the observations
+	// without letting repeated transient failures remove the pair from selection.
+	cooldownDisabled bool
 }
 
 // NewModelTransientState creates empty transient failure state with a retained
@@ -96,6 +100,15 @@ func NewModelTransientState(maxEntries int) *ModelTransientState {
 		entries:    make(map[openAIProviderModelKey]openAIProviderModelTransientEntry),
 		maxEntries: maxEntries,
 	}
+}
+
+// NewModelTransientStateWithoutCooldown creates the same bounded failure
+// tracking with every derived cooldown suppressed. Failure streaks remain
+// available to observers while the outer request owns waiting and retry.
+func NewModelTransientStateWithoutCooldown(maxEntries int) *ModelTransientState {
+	state := NewModelTransientState(maxEntries)
+	state.cooldownDisabled = true
+	return state
 }
 
 // NormalizeTransientModel returns a trimmed, lowercased transient model key.
@@ -168,11 +181,13 @@ func (s *ModelTransientState) RecordFailure(providerID int64, model string, now 
 
 	// A first transient failure leaves immediate retry available. Repeated failures
 	// escalate this pair's pause while other models on the same provider remain eligible.
+	// Disabled cooldown retains the streak but never publishes a pause, so
+	// observers still see escalation while admission stays open.
 	cooldown := time.Duration(0)
 	switch {
-	case entry.failureStreak >= 3:
+	case !s.cooldownDisabled && entry.failureStreak >= 3:
 		cooldown = openAIModelTransientLongCooldown
-	case entry.failureStreak == 2:
+	case !s.cooldownDisabled && entry.failureStreak == 2:
 		cooldown = openAIModelTransientShortCooldown
 	}
 	if cooldown > 0 {

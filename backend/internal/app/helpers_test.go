@@ -3192,7 +3192,7 @@ func newOpenAIExecutionAndSelectionFixture(
 ) (*gatewayExecutionFixture, *selection.Compatible, *gatewayhttp.RequestCredentialExecutor) {
 	if modelTransient ==
 		nil {
-		modelTransient = provideSelectionModelTransient()
+		modelTransient = provideSelectionModelTransient(nil)
 	}
 	if proxyCircuit ==
 		nil {
@@ -5506,7 +5506,7 @@ func newProtocolLabRouter(tb testing.TB, opts labOptions) *protocolLabRouter {
 	attributeRepo := newProtocolLabAttributeRepo(groupID, opts.ModelAttributeRules)
 	deferred := &providercore.DeferredService{}
 	blocks := providercore.NewRuntimeBlockState(time.Now)
-	modelTransient := provideSelectionModelTransient()
+	modelTransient := provideSelectionModelTransient(nil)
 	proxyCircuit := provideSelectionProxyCircuit(cfg)
 
 	lab := &protocolLabRouter{

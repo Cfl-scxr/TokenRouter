@@ -206,3 +206,14 @@ func TestValidateAfterBootstrapNormalizesAgain(t *testing.T) {
 		require.Equal(t, forwarding, cfg.ForwardedClientIPSettings())
 	}
 }
+
+// TestLoadModelTransientCooldownDisabledFromEnv imports the legacy environment
+// setting into the gateway configuration.
+// The boolean legacy value must survive the version upgrade unchanged.
+func TestLoadModelTransientCooldownDisabledFromEnv(t *testing.T) {
+	fixture := newConfigFixture(t)
+	fixture.Setenv("GATEWAY_MODEL_TRANSIENT_COOLDOWN_DISABLED", "true")
+	cfg, err := fixture.Load()
+	require.NoError(t, err)
+	require.True(t, cfg.Gateway.ModelTransientCooldownDisabled)
+}

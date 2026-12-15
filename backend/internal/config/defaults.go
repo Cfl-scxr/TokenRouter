@@ -419,6 +419,9 @@ func defaultConfig() Config {
 	cfg.Gateway.OpenAI.ProxyStreamCircuit.FailureThreshold = 2
 	cfg.Gateway.OpenAI.ProxyStreamCircuit.WindowSeconds = 60
 	cfg.Gateway.OpenAI.ProxyStreamCircuit.TTLSeconds = 600
+	// Transient provider/model cooldowns stay enabled unless managed recovery
+	// explicitly asks the outer request to own waiting and retry.
+	cfg.Gateway.ModelTransientCooldownDisabled = false
 	// The Grok quota gate applies to scheduling; admin QueryQuota bypasses it.
 	// Only providers marked free are gated, so unknown and paid tiers are unaffected.
 	cfg.Scheduling.GrokFreeQuota.Enabled = true

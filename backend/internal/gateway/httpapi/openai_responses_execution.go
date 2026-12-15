@@ -242,7 +242,14 @@ func (s *OpenAIResponsesExecutor) Forward(ctx context.Context, c *gin.Context, p
 	exchange := openai.HTTPExchangeOptions{
 		StartedAt:          startTime,
 		FirstOutputTimeout: firstOutputTimeout,
-		RequestContext:     gatewayprovider.DetachUpstreamContext,
+		RequestContext: func(requestCtx context.Context) (context.Context, context.CancelFunc) {
+			// A streaming client cancellation must reach the current attempt;
+			// non-streaming keeps its detached lifecycle.
+			if reqStream {
+				return requestCtx, func() {}
+			}
+			return gatewayprovider.DetachUpstreamContext(requestCtx)
+		},
 		Build: func(ctx context.Context, body []byte) (*http.Request, error) {
 			return s.Requests.Build(ctx, c, provider, body, token, reqStream, promptCacheKey, isCodexCLI, tlsRouterMatch)
 		},

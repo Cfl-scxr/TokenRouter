@@ -69,9 +69,13 @@ type GatewayConfig struct {
 	// MaxSSELineBytes limits an upstream SSE line in bytes; zero uses the default.
 	MaxSSELineBytes int `yaml:"max_sse_line_bytes"`
 	// Upstream model-list response limit, in bytes.
-	ModelsListResponseMaxBytes int64                  `yaml:"models_list_response_max_bytes"`
-	OpenAI                     GatewayOpenAIConfig    `yaml:"openai"`    // gateway openai settings
-	Streaming                  GatewayStreamingConfig `yaml:"streaming"` // gateway streaming settings
+	ModelsListResponseMaxBytes int64 `yaml:"models_list_response_max_bytes"`
+	// ModelTransientCooldownDisabled keeps transient provider/model failure
+	// statistics while letting the outer request own waiting and retry, so
+	// managed recovery is not blocked locally by repeated transient failures.
+	ModelTransientCooldownDisabled bool                   `yaml:"model_transient_cooldown_disabled"`
+	OpenAI                         GatewayOpenAIConfig    `yaml:"openai"`    // gateway openai settings
+	Streaming                      GatewayStreamingConfig `yaml:"streaming"` // gateway streaming settings
 	// TextMaxRequestBodyBytes limits bodies on endpoints that disallow inline image or
 	// video payloads.
 	TextMaxRequestBodyBytes int64                      `yaml:"text_max_request_body_bytes"`

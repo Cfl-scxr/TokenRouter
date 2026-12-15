@@ -252,6 +252,10 @@ type StreamingResult struct {
 // failure, but the unsupported-flusher return occurs before that defer is
 // installed. The executor retains final body ownership.
 func ReadStreamingResponse(ctx context.Context, resp *http.Response, c *upstream.OutputContext, options StreamOptions, startTime time.Time, originalModel, mappedModel, reasoningEffort string) (observed *StreamingResult, failure error) {
+	// Caller cancellation releases a blocked body read for the synchronous and
+	// timed readers alike; the deferred stop detaches the callback on every return.
+	stopCancellation := context.AfterFunc(ctx, func() { _ = resp.Body.Close() })
+	defer stopCancellation()
 	firstOutputTimeout := options.FirstOutputTimeout
 	guardFirstOutput := firstOutputTimeout > 0
 	stageFirstOutput := options.StageFirstOutput
@@ -417,6 +421,9 @@ func ReadStreamingResponse(ctx context.Context, resp *http.Response, c *upstream
 	errorEventSent := false
 	clientDisconnected := false
 	sawTerminalEvent := false
+	// completedResponseObserved records a delivered completion frame so the
+	// attempt ends immediately instead of waiting for upstream connection close.
+	completedResponseObserved := false
 	responsesSemanticOutputSeen := false
 	capacityFailoverSuppressedLogged := false
 	clientOutputStarted := false
@@ -605,6 +612,11 @@ func ReadStreamingResponse(ctx context.Context, resp *http.Response, c *upstream
 		return resultWithUsage(), nil
 	}
 	handleScanErr := func(scanErr error) (*StreamingResult, error, bool) {
+		// Closing the body on cancellation surfaces a transport read error; restore
+		// the caller's cause so it is classified as cancellation, not upstream failure.
+		if ctx.Err() != nil && !sawTerminalEvent {
+			scanErr = ctx.Err()
+		}
 		if scanErr != nil && flushHeartbeatFrames != nil {
 			flushHeartbeatFrames()
 		}
@@ -685,6 +697,9 @@ func ReadStreamingResponse(ctx context.Context, resp *http.Response, c *upstream
 			}
 			eventType = normalizedType
 			lifecycle.ResolveNormalizedEvent(eventType)
+			if eventType == "response.completed" || eventType == "response.done" {
+				completedResponseObserved = true
+			}
 			// Terminal detection uses normalized type, allowing a lifecycle event
 			// declared in the event line to supply terminal evidence when JSON omitted type.
 			if options.OpenAIStreamEventIsTerminalWithType(data, eventType) {
@@ -976,6 +991,10 @@ func ReadStreamingResponse(ctx context.Context, resp *http.Response, c *upstream
 			if streamEarlyErr != nil {
 				return resultWithUsage(), streamEarlyErr
 			}
+			if completedResponseObserved && !eventInProgress {
+				_ = resp.Body.Close()
+				return finalizeStream()
+			}
 		}
 		if result, err, done := handleScanErr(documentScanner.Err()); done {
 			return result, err
@@ -1061,6 +1080,16 @@ func ReadStreamingResponse(ctx context.Context, resp *http.Response, c *upstream
 			if streamEarlyErr != nil {
 				return resultWithUsage(), streamEarlyErr
 			}
+			// A delivered completion frame ends this attempt; waiting for upstream
+			// close would turn a successful response into an idle timeout.
+			if completedResponseObserved && !eventInProgress {
+				_ = resp.Body.Close()
+				return finalizeStream()
+			}
+
+		case <-ctx.Done():
+			_ = resp.Body.Close()
+			return resultWithUsage(), ctx.Err()
 
 		case <-intervalCh:
 			if failureDelivered {
