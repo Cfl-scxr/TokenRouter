@@ -282,7 +282,7 @@ func ReadPassthroughStreaming(ctx context.Context, resp *http.Response, c *upstr
 					// Observe terminal usage before policy recording and client trimming,
 					// retaining consumed-token evidence even when the failure copy later loses its usage field.
 					wire.ParseSSEUsageBytesWithType(dataBytes, eventType, usage)
-					if hit, code, msg := DetectOpenAICyberPolicy(dataBytes); hit {
+					if hit, code, msg := DetectOpenAISafetyTerminal(dataBytes); hit {
 						cyberHit = true
 						options.MarkCyber(CyberObservation{
 							Code:           code,
@@ -505,6 +505,11 @@ func ReadPassthroughNonStreaming(ctx context.Context, resp *http.Response, sink 
 	if err != nil {
 		return nil, err
 	}
+	// A safety refusal terminates the request even when the body also contains
+	// later success content; project it through the failed-terminal policy.
+	if refusal := FindOpenAISafetyTerminal(body); refusal != nil {
+		return nil, options.NonStream.FailedTerminal(resp, mappedModel, refusal, OpenAISafetyTerminalMessage)
+	}
 
 	if IsEventStreamResponse(resp.Header) {
 		options.NonStream.ObserveSSE(string(body))
@@ -580,6 +585,9 @@ func ReadPassthroughNonStreaming(ctx context.Context, resp *http.Response, sink 
 // the returned response ID follows delivered body extraction. Served and
 // SearchCount remain zero in this result.
 func ReadPassthroughSSEAsJSON(resp *http.Response, sink upstream.OutputSink, options PassthroughOptions, body []byte, originalModel, mappedModel string) (*NonStreamingResult, error) {
+	if refusal := FindOpenAISafetyTerminal(body); refusal != nil {
+		return nil, options.NonStream.FailedTerminal(resp, mappedModel, refusal, OpenAISafetyTerminalMessage)
+	}
 	if err := wire.ValidateGIFSSEOutputs(string(body)); err != nil {
 		return &NonStreamingResult{Usage: wire.ParseSSEUsageFromBody(string(body))}, err
 	}

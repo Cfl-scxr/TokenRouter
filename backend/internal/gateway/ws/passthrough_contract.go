@@ -40,6 +40,14 @@ type PolicyBlocked struct {
 	Cause   error  // underlying local policy error
 }
 
+// SafetyRefusal is the provider adapter's redacted refusal projection; the core
+// only terminates the current request with the prepared payload and reason.
+type SafetyRefusal struct {
+	Code    string // provider refusal code
+	Message string // client-visible close reason
+	Payload []byte // sanitized client event written before closure
+}
+
 // DialResult retains one upstream handshake outcome and its response evidence.
 type DialResult struct {
 	// PreparationError returns the associated error immediately without recovery
@@ -113,6 +121,10 @@ type PassthroughPort interface {
 	ModelAttributes(context.Context, int, string, []byte) ([]byte, error)
 	// UsageDecoder supplies the accepted and requested metadata extractors used by UsageMeta.
 	UsageDecoder
+	// SafetyRefusal reports an explicit upstream refusal projection, or nil when
+	// the supplied payload is not a terminal safety rejection. The core writes the
+	// sanitized payload and closes without retrying or marking account health.
+	SafetyRefusal([]byte) *SafetyRefusal
 	// IsLite identifies the client metadata marker selecting Responses Lite
 	// request handling.
 	IsLite([]byte) bool

@@ -959,11 +959,13 @@ func ReadRawChatConvertedStreaming(
 			writeStreamHeaders()
 			c.Writer.WriteHeaderNow()
 		}
+		// A safety refusal is a terminal 403 for this request; the type follows the
+		// refusal code and the message is the fixed client-safe wording.
 		cause := &ir.StreamError{
-			Type:    "invalid_request_error",
+			Type:    OpenAISafetyTerminalType(code),
 			Code:    code,
 			Message: clientMsg,
-			Status:  http.StatusBadRequest,
+			Status:  http.StatusForbidden,
 		}
 		closingFrames, _ := stream.Close(cause)
 		logExchangeLossesDebug(exchange, requestID)
@@ -1071,7 +1073,7 @@ func ReadRawChatConvertedStreaming(
 		}
 
 		if normalizedInfo.hasError && !normalizedInfo.hasChoices {
-			if hit, code, msg := DetectOpenAICyberPolicy(normalizedPayload); hit {
+			if hit, code, msg := DetectOpenAISafetyTerminal(normalizedPayload); hit {
 				// Record bounded cyber-policy evidence with observed token counts
 				// before client delivery so write errors never drop moderation marks.
 				if options.MarkCyber != nil {
@@ -1576,7 +1578,7 @@ func handleBufferedRawChatCyberPolicy(
 	payload []byte,
 	usage wire.ForwardUsage,
 ) (error, bool) {
-	hit, code, msg := DetectOpenAICyberPolicy(payload)
+	hit, code, msg := DetectOpenAISafetyTerminal(payload)
 	if !hit {
 		return nil, false
 	}
@@ -1596,7 +1598,7 @@ func handleBufferedRawChatCyberPolicy(
 	if clientMsg == "" {
 		clientMsg = "Request blocked by upstream cyber-security policy"
 	}
-	writeConvertedRawChatUnstartedError(c, options, http.StatusBadRequest, "invalid_request_error", code, clientMsg)
+	writeConvertedRawChatUnstartedError(c, options, http.StatusForbidden, OpenAISafetyTerminalType(code), code, clientMsg)
 	if options.CyberForwarded != nil {
 		return options.CyberForwarded, true
 	}

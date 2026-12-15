@@ -109,6 +109,17 @@ OpenCode `go` 模式自动绑定 `opencode_go` 并读取 `/zen/go/v1/usage` 的�
 - `POST /api/v1/admin/providers/:id/upstream-usage/query`
 - `POST /api/v1/admin/providers/upstream-usage/query/batch`，请求体 `{ "provider_ids": [1, 2] }`，最多 100 个正整数 ID。
 
+旧路径 `POST /api/v1/admin/accounts/upstream-usage/query/batch` 已退役：固定返回 404 空 body，不重定向、不加别名或兼容开关；请求体仍是 `account_ids` 的调用方必须自行改为 `providers` 资源与 `provider_ids` 字段。批量查询的契约边界如下：
+
+| 场景 | HTTP 状态 | 错误码 |
+| --- | --- | --- |
+| 全部成功 | 200 | 无 |
+| 部分提供商失败 | 200，成功结果与 `errors[provider_id]` 并存 | 各提供商结构化错误 |
+| 查询已关闭或不支持 | 422 | `UPSTREAM_USAGE_PROVIDER_DISABLED` |
+| 空数组、非正整数或超过 100 项 | 400 | `UPSTREAM_USAGE_BATCH_INVALID`、`UPSTREAM_USAGE_BATCH_TOO_LARGE` |
+| 非管理员 | 403 | `{"code":"FORBIDDEN",...}` |
+| 未认证 | 401 | 未认证错误 |
+
 - 固定顶层字段：`provider_id`、`adapter`、`provider`、UTC `observed_at`、`mode`（`balance`、`quota`、`limits` 或 `subscription`）和 `unit`。
 - 按需顶层字段：`balance`、`balances`、`available`、`limits`、`subscription` 和 `expires_at`（不适用时省略）。
 

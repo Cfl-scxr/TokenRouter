@@ -43,7 +43,7 @@ type openAIUpstreamWarningError struct {
 // return nil; oversized bodies are reduced to a valid UTF-8 prefix, while
 // shorter input bytes remain as supplied.
 func ParseOpenAICyberPolicyEvent(payload []byte, upstreamStatus int, usage *openai.ForwardUsage) *moderationflow.Mark {
-	hit, code, message := upstreamopenai.DetectOpenAICyberPolicy(payload)
+	hit, code, message := upstreamopenai.DetectOpenAISafetyTerminal(payload)
 	if !hit {
 		return nil
 	}
@@ -101,7 +101,7 @@ func (e *openAIUpstreamWarningError) Unwrap() error {
 // byte cut can split UTF-8. Callers use this result as bounded captured evidence,
 // rather than assuming a final encoded-response size or valid-rune guarantee.
 func ExtractOpenAICyberWarningMessage(responseBody []byte, warningText string) string {
-	if hit, _, message := upstreamopenai.DetectOpenAICyberPolicy(responseBody); hit && strings.TrimSpace(message) != "" {
+	if hit, _, message := upstreamopenai.DetectOpenAISafetyTerminal(responseBody); hit && strings.TrimSpace(message) != "" {
 		// The detected explanation uses the client evidence cap before CR/LF escapes
 		// expand the captured prefix into a printable line.
 		return logredact.TruncateLine([]byte(logredact.SanitizeUpstreamQueries(message)), 2048)
@@ -141,7 +141,7 @@ func IsOpenAICyberWarningPayload(responseBody []byte, warningText string) bool {
 	if len(responseBody) == 0 {
 		return false
 	}
-	if hit, _, _ := upstreamopenai.DetectOpenAICyberPolicy(responseBody); hit {
+	if hit, _, _ := upstreamopenai.DetectOpenAISafetyTerminal(responseBody); hit {
 		return true
 	}
 	return upstreamopenai.IsOpenAICyberWarningText(moderation.ExtractCyberWarningText(responseBody)) ||

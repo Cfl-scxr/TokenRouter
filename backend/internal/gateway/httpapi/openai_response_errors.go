@@ -190,7 +190,7 @@ func (p *OpenAIResponseOutput) ResponseError(
 
 	// Dedicated cyber evidence belongs to this request. Record it and preserve
 	// its rejection before provider health or administrator presentation can reinterpret it.
-	if hit, code, cyberMsg := openai.DetectOpenAICyberPolicy(body); hit {
+	if hit, code, cyberMsg := openai.DetectOpenAISafetyTerminal(body); hit {
 		// Bound cyber evidence and the Ops summary at complete UTF-8 characters.
 		MarkOpsCyberPolicy(c, moderationflow.Mark{
 			Code:           code,
@@ -199,23 +199,8 @@ func (p *OpenAIResponseOutput) ResponseError(
 			UpstreamStatus: resp.StatusCode,
 		})
 		SetOpsUpstreamError(c, resp.StatusCode, cyberMsg, logredact.TruncateUTF8(string(body), 2048))
-		MarkResponseCommitted(c)
-		if CommittedSSE(c) {
-			errType, bodyCode, message := extractSSEErrorFields(resp.StatusCode, body, "invalid_request_error", "Request blocked by upstream cyber-security policy")
-			if code == "" {
-				code = bodyCode
-			}
-			if trimmed := strings.TrimSpace(cyberMsg); trimmed != "" {
-				message = trimmed
-			}
-			DefaultOpenAIErrorOutput().WriteStreamingErrorWithCode(c, resp.StatusCode, errType, code, message, true, false)
-		} else {
-			p.writePassthroughBody(c, resp, resp.StatusCode, body)
-		}
-		if cyberMsg == "" {
-			return nil, fmt.Errorf("openai cyber_policy: %d", resp.StatusCode)
-		}
-		return nil, fmt.Errorf("openai cyber_policy: %s", cyberMsg)
+		writeOpenAISafetyRefusal(c, code)
+		return nil, fmt.Errorf("openai safety refusal: %s", code)
 	}
 	// Grok content rejection is request-specific; its dedicated client error
 	// precedes provider health so policy-blocked input does not become provider recovery.
@@ -473,7 +458,7 @@ func (p *OpenAIResponseOutput) CompatError(
 
 	// Dedicated cyber evidence belongs to this request. Record it and preserve
 	// its rejection before provider health or administrator presentation can reinterpret it.
-	if hit, code, cyberMsg := openai.DetectOpenAICyberPolicy(body); hit {
+	if hit, code, cyberMsg := openai.DetectOpenAISafetyTerminal(body); hit {
 		// Bound cyber evidence and the Ops summary at complete UTF-8 characters.
 		MarkOpsCyberPolicy(c, moderationflow.Mark{
 			Code:           code,
@@ -482,16 +467,15 @@ func (p *OpenAIResponseOutput) CompatError(
 			UpstreamStatus: resp.StatusCode,
 		})
 		SetOpsUpstreamError(c, resp.StatusCode, cyberMsg, logredact.TruncateUTF8(string(body), 2048))
-		clientMsg := cyberMsg
-		if clientMsg == "" {
-			clientMsg = "Request blocked by upstream cyber-security policy"
-		}
+		// The client receives the whitelisted code, type and fixed message even
+		// though the upstream may have wrapped the refusal in another status.
 		MarkResponseCommitted(c)
-		writeError(c, resp.StatusCode, "invalid_request_error", clientMsg)
-		if cyberMsg == "" {
-			return nil, fmt.Errorf("openai cyber_policy: %d", resp.StatusCode)
+		if CommittedSSE(c) {
+			writeOpenAISafetyRefusal(c, code)
+		} else {
+			writeError(c, http.StatusForbidden, openai.OpenAISafetyTerminalType(code), openai.OpenAISafetyTerminalMessage)
 		}
-		return nil, fmt.Errorf("openai cyber_policy: %s", cyberMsg)
+		return nil, fmt.Errorf("openai safety refusal: %s", code)
 	}
 	// Grok content rejection is request-specific; its dedicated client error
 	// precedes provider health so policy-blocked input does not become provider recovery.

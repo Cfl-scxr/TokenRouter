@@ -100,7 +100,7 @@ func logOpenAIPassthroughInstructionsRejected(
 func shouldFailoverOpenAIPassthroughResponse(provider *gatewayprovider.ExecutionProvider, status int, body []byte) bool {
 	return openaiexecution.ShouldFailoverPassthrough(status, body, openaiexecution.PassthroughFailureOptions{
 		APIKey:        provider != nil && provider.Record.Type == capability.ProviderTypeAPIKey,
-		Cyber:         func(b []byte) bool { hit, _, _ := openai.DetectOpenAICyberPolicy(b); return hit },
+		Cyber:         func(b []byte) bool { hit, _, _ := openai.DetectOpenAISafetyTerminal(b); return hit },
 		ContextWindow: func(b []byte) bool { return openai.IsOpenAIContextWindowError("", b) },
 		AccessState:   func(s int, b []byte) bool { return gatewayprovider.IsOpenAIHTTPUpstreamAccessStateError(s, "", b) },
 		BodyTooLarge:  func(s int, b []byte) bool { return gatewayprovider.IsOpenAIRequestBodyTooLargeError(s, "", b) },

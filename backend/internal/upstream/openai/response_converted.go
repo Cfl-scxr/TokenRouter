@@ -794,11 +794,13 @@ func ReadConvertedStreaming(
 			writeStreamHeaders()
 			c.Writer.WriteHeaderNow()
 		}
+		// A safety refusal is a terminal 403 for this request; the type follows the
+		// refusal code and the message is the fixed client-safe wording.
 		cause := &ir.StreamError{
-			Type:    "invalid_request_error",
+			Type:    OpenAISafetyTerminalType(code),
 			Code:    code,
 			Message: clientMsg,
-			Status:  http.StatusBadRequest,
+			Status:  http.StatusForbidden,
 		}
 		closingFrames, _ := stream.Close(cause)
 		logExchangeLossesDebug(exchange, requestID)
@@ -891,7 +893,7 @@ func ReadConvertedStreaming(
 
 		if eventType == "response.failed" || isBareError {
 			failedMessage := lifecycle.BeginFailureEvent(eventType, normalizedData)
-			if hit, code, msg := DetectOpenAICyberPolicy(normalizedData); hit {
+			if hit, code, msg := DetectOpenAISafetyTerminal(normalizedData); hit {
 				// Record up to 4 KiB of cyber-policy evidence with observed token counts
 				// before client delivery so write failures never drop moderation telemetry.
 				if options.MarkCyber != nil {

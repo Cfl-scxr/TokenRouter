@@ -92,6 +92,11 @@ func CompatTerminalResponse(event *wire.ResponsesStreamEvent, payload []byte) *w
 	if event == nil {
 		return nil
 	}
+	// A safety refusal is terminal even when the frame carries no response object;
+	// project it as a failed response with the whitelisted code and fixed message.
+	if hit, code, message := DetectOpenAISafetyTerminal(payload); hit {
+		return &wire.ResponsesResponse{Status: "failed", Error: &wire.ResponsesError{Code: code, Message: message}}
+	}
 	if event.Response != nil {
 		return event.Response
 	}

@@ -166,6 +166,10 @@ type StreamPort interface {
 	// MarkCyber records upstream risk evidence using the current payload and
 	// observed turn usage.
 	MarkCyber([]byte, *wire.ForwardUsage)
+	// SafetyRefusal reports an explicit upstream refusal projection, or nil when
+	// the supplied event is not a terminal safety rejection. RelayTurn writes the
+	// sanitized payload, marks the lease broken, and ends the turn without retry.
+	SafetyRefusal([]byte) *SafetyRefusal
 	// SchedulingModel derives the canonical model used by provider health and
 	// retry policies.
 	SchedulingModel(string) string

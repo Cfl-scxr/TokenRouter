@@ -31,6 +31,15 @@
 - Kimi 并发限制：精确命中 `You've reached your concurrent request limit. Please wait for your ongoing requests to finish and try again.` 时故障转移并临时停调（默认 10 分钟），不计累计 403；近似文案按普通 403 处理。
 - 其他平台按各自的 403 分类规则处理。
 
+<a id="safety_terminal_refusal"></a>
+### 终止性安全拒绝
+
+上游 `error.code`（或 `response.error.code`）为 `cyber_policy` 或 `session_blocked_by_cyber_policy` 时，本次请求直接终止：
+
+- 不换提供商、不重试、不写模型冷却或提供商健康失败；`session_blocked_by_cyber_policy` 不触发本地会话封禁或账户处罚。
+- 只按白名单回传 `code`、`type`、`message`，丢弃上游诊断文本；消息固定为 `Request blocked by upstream cyber-security policy`，`cyber_policy` 映射 `invalid_request_error`，`session_blocked_by_cyber_policy` 映射 `permission_error`。
+- Responses 输出 `response.failed`，Chat 与错误事件输出 `event: error`；缓冲 SSE 会扫描整段 body 与 `data:` 帧，即使拒绝帧后还有成功或工具事件也照样终止。WebSocket 入口使用同一判定。
+
 <a id="error_passthrough_rule_matching"></a>
 ## 规则匹配
 

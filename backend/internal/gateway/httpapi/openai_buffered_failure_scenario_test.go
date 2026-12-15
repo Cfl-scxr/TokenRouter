@@ -105,6 +105,9 @@ func TestOpenAIBufferedFailureProtocols(t *testing.T) {
 			wantFailover:  true,
 		},
 		{
+			// A safety refusal is terminal for the request and precedes both account
+			// health handling and configured error-passthrough rules: the client sees
+			// only the whitelisted 403 projection, never the upstream wording.
 			name:      "cyber_precedes_health_and_rule",
 			errorJSON: `{"type":"invalid_request_error","code":"cyber_policy","message":"Cyber request blocked"}`,
 			credentials: map[string]any{
@@ -113,19 +116,19 @@ func TestOpenAIBufferedFailureProtocols(t *testing.T) {
 			},
 			matchStatus:  http.StatusBadRequest,
 			matchKeyword: "Cyber request blocked",
-			wantStatus:   http.StatusBadRequest,
+			wantStatus:   http.StatusForbidden,
 			wantType:     "invalid_request_error",
-			wantMessage:  "Cyber request blocked",
-			wantError:    "openai cyber_policy: Cyber request blocked",
+			wantMessage:  "Request blocked by upstream cyber-security policy",
+			wantError:    "openai safety refusal: cyber_policy",
 			wantCyber:    true,
 		},
 		{
 			name:        "cyber_default_message",
 			errorJSON:   `{"type":"invalid_request_error","code":"cyber_policy","message":""}`,
-			wantStatus:  http.StatusBadRequest,
+			wantStatus:  http.StatusForbidden,
 			wantType:    "invalid_request_error",
 			wantMessage: "Request blocked by upstream cyber-security policy",
-			wantError:   "openai cyber_policy: ",
+			wantError:   "openai safety refusal: cyber_policy",
 			wantCyber:   true,
 		},
 	}
@@ -213,7 +216,9 @@ func TestOpenAIBufferedFailureProtocols(t *testing.T) {
 					require.EqualError(t, err, tt.wantError)
 					require.Equal(t, tt.wantStatus, recorder.Code)
 					require.True(t, c.Writer.Written())
-					require.Equal(t, protocol == "chat" || tt.wantRuleCommit, IsResponseCommitted(c))
+					// A safety refusal commits the response for every client protocol so its
+					// terminal projection cannot be replaced by later presentation handling.
+					require.Equal(t, protocol == "chat" || tt.wantCyber || tt.wantRuleCommit, IsResponseCommitted(c))
 					kind := tt.wantType
 					if kind == "" {
 						kind = "upstream_error"

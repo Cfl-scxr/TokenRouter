@@ -58,7 +58,7 @@ func (s *OpenAITextExecutor) httpFailover(
 	}
 	// These payloads describe input or content rejection for the current request;
 	// provider cooldown or pool recovery would attribute that rejection to another scope.
-	if detectHit, _, _ := openai.DetectOpenAICyberPolicy(respBody); detectHit || gatewayprovider.IsOpenAICyberWarningPayload(respBody, upstreamMsg) ||
+	if detectHit, _, _ := openai.DetectOpenAISafetyTerminal(respBody); detectHit || gatewayprovider.IsOpenAICyberWarningPayload(respBody, upstreamMsg) ||
 		openai.IsOpenAIClientInvalidRequestError(resp.StatusCode, upstreamMsg, respBody) ||
 		openai.IsOpenAIContextWindowError(upstreamMsg, respBody) ||
 		(provider != nil && provider.Record.Platform == capability.PlatformGrok && grok.IsGrokContentPolicyRejection(resp.StatusCode, respBody)) {

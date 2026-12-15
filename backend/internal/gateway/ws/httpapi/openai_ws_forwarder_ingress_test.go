@@ -7234,9 +7234,12 @@ func TestProxyResponsesWebSocketFromClient_MarksCyberPolicyBeforeEarlyReturn(t *
 		wantOutput    int    // expected marked output token count
 	}{
 		{
-			name:          "error_before_rate_limit_failover",
+			// A safety refusal overrides the ordinary rate-limit failover: the client
+			// receives the whitelisted terminal instead of another provider attempt.
+			name:          "safety_error_overrides_rate_limit_failover",
 			upstreamEvent: []byte(`{"type":"error","error":{"type":"rate_limit_error","code":"cyber_policy","message":"rate limit exceeded by cyber policy"},"usage":{"input_tokens":5,"output_tokens":1}}`),
-			wantFailover:  true,
+			wantFailover:  false,
+			wantClientMsg: true,
 			wantInput:     5,
 			wantOutput:    1,
 		},
@@ -8017,7 +8020,7 @@ func TestPassthroughLifecycle_CyberTerminalEventsMarkBeforeAfterTurn(t *testing.
 				`{"type":"response.failed","response":{"id":"resp_error","error":{"code":"cyber_policy","message":"blocked by paired failed event"},"usage":{"input_tokens":9,"output_tokens":2}}}`,
 			},
 			wantBody:    `"type":"error"`,
-			wantMessage: "blocked by error event",
+			wantMessage: "Request blocked by upstream cyber-security policy",
 			wantInput:   5,
 			wantOutput:  1,
 		},
@@ -8027,7 +8030,7 @@ func TestPassthroughLifecycle_CyberTerminalEventsMarkBeforeAfterTurn(t *testing.
 				`{"type":"response.failed","response":{"id":"resp_failed","error":{"code":"cyber_policy","message":"blocked by failed event"},"usage":{"input_tokens":9,"output_tokens":2}}}`,
 			},
 			wantBody:    `"type":"response.failed"`,
-			wantMessage: "blocked by failed event",
+			wantMessage: "Request blocked by upstream cyber-security policy",
 			wantInput:   9,
 			wantOutput:  2,
 		},
@@ -8069,10 +8072,14 @@ func TestPassthroughLifecycle_CyberTerminalEventsMarkBeforeAfterTurn(t *testing.
 			clientConn := dialPassthroughLifecycleClient(t, server)
 			defer func() { _ = clientConn.CloseNow() }()
 
-			for range tt.events {
-				_, err := readPassthroughLifecycleFrame(t, clientConn, 3*time.Second)
-				require.NoError(t, err)
-			}
+			// The first refusal terminates delivery; any staged follow-up frame must not
+			// reach the client. The whitelisted refusal and policy close are the only
+			// downstream observations.
+			event, err := readPassthroughLifecycleFrame(t, clientConn, 3*time.Second)
+			require.NoError(t, err)
+			require.Equal(t, "cyber_policy", gjson.GetBytes(event, "response.error.code").String())
+			_, closeErr := readPassthroughLifecycleFrame(t, clientConn, 3*time.Second)
+			require.Equal(t, websocket.StatusPolicyViolation, websocket.CloseStatus(closeErr))
 
 			select {
 			case mark := <-markSeen:
@@ -8085,7 +8092,6 @@ func TestPassthroughLifecycle_CyberTerminalEventsMarkBeforeAfterTurn(t *testing.
 			case <-time.After(3 * time.Second):
 				t.Fatal("cyber mark was not visible to AfterTurn")
 			}
-			require.NoError(t, clientConn.Close(websocket.StatusNormalClosure, "done"))
 			select {
 			case <-serverErr:
 			case <-time.After(3 * time.Second):
@@ -8174,7 +8180,8 @@ func TestPassthroughLifecycle_CyberSkipsFailureProviderSideEffects(t *testing.T)
 	require.Zero(t, repo.setErrorCalls, "cyber_policy is request-scoped and must not cool down the provider")
 	require.False(t, wsFixtureProviderBlocked(svc, provider))
 
-	require.NoError(t, clientConn.Close(websocket.StatusNormalClosure, "done"))
+	_, closeErr := readPassthroughLifecycleFrame(t, clientConn, 3*time.Second)
+	require.Equal(t, websocket.StatusPolicyViolation, websocket.CloseStatus(closeErr))
 	select {
 	case <-serverErr:
 	case <-time.After(3 * time.Second):

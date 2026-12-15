@@ -60,7 +60,7 @@ func IsContentPolicyRejection(responseBody []byte) bool {
 // provider failover because a proxy may impose its own limit.
 func IsRequestScopedProviderFailure(provider *ExecutionProvider, statusCode int, responseBody []byte) bool {
 	upstreamMsg := strings.TrimSpace(upstream.ExtractErrorMessage(responseBody))
-	if hit, _, _ := upstreamopenai.DetectOpenAICyberPolicy(responseBody); hit {
+	if hit, _, _ := upstreamopenai.DetectOpenAISafetyTerminal(responseBody); hit {
 		return true
 	}
 	if IsOpenAICyberWarningPayload(responseBody, upstreamMsg) ||
@@ -93,7 +93,7 @@ func IsTransientProviderFailure(statusCode int, responseBody []byte) bool {
 // because replay under another connection cannot resolve that request
 // condition.
 func OpenAIWSHTTPBridgeRequestScopedError(provider *ExecutionProvider, statusCode int, message string, body []byte) bool {
-	if hit, _, _ := upstreamopenai.DetectOpenAICyberPolicy(body); hit {
+	if hit, _, _ := upstreamopenai.DetectOpenAISafetyTerminal(body); hit {
 		return true
 	}
 	if IsOpenAICyberWarningPayload(body, message) ||

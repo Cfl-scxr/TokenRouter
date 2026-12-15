@@ -506,7 +506,7 @@ func (s *GrokExecutor) handleConvertedHTTPError(
 
 	// Request-scoped cyber-policy rejections record moderation telemetry and write
 	// client rejections before provider health can penalize the account.
-	if hit, code, cyberMsg := openai.DetectOpenAICyberPolicy(respBody); hit {
+	if hit, code, cyberMsg := openai.DetectOpenAISafetyTerminal(respBody); hit {
 		MarkOpsCyberPolicy(c, moderationflow.Mark{
 			Code:           code,
 			Message:        cyberMsg,
@@ -514,15 +514,11 @@ func (s *GrokExecutor) handleConvertedHTTPError(
 			UpstreamStatus: resp.StatusCode,
 		})
 		SetOpsUpstreamError(c, resp.StatusCode, cyberMsg, logredact.TruncateUTF8(string(respBody), 2048))
-		clientMsg := cyberMsg
-		if clientMsg == "" {
-			clientMsg = "Request blocked by upstream cyber-security policy"
-		}
-		writeErr(c, resp.StatusCode, "invalid_request_error", clientMsg)
-		if cyberMsg == "" {
-			return fmt.Errorf("openai cyber_policy: %d", resp.StatusCode)
-		}
-		return fmt.Errorf("openai cyber_policy: %s", cyberMsg)
+		// Reject with the whitelisted code and fixed message at 403 regardless of
+		// the upstream wrapper status.
+		MarkResponseCommitted(c)
+		writeErr(c, http.StatusForbidden, openai.OpenAISafetyTerminalType(code), openai.OpenAISafetyTerminalMessage)
+		return fmt.Errorf("openai safety refusal: %s", code)
 	}
 
 	// Grok content-policy refusals belong to the caller's prompt rather than the

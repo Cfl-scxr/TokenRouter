@@ -230,12 +230,15 @@ func openAIWSPassthroughRelayClientClose(exit openaiwsv2.RelayExit, completedTur
 	return 0, "", false
 }
 
-// markOpenAIWSV2PassthroughCyberPolicy records detected Cyber error evidence
-// with any completed-event usage. Unmatched payloads return false; matches
-// retain the code, message and a UTF-8-limited body. The upstream WebSocket
-// delivered a frame, so its per-turn HTTP status stays absent.
+// markOpenAIWSV2PassthroughCyberPolicy records detected terminal safety
+// evidence with any completed-event usage. Unmatched payloads return false;
+// matches retain the refusal code, its fixed client wording and a
+// UTF-8-limited body. The detector matches the projection used to refuse the
+// frame, so a refused turn always publishes the mark that settles it. The
+// upstream WebSocket delivered a frame, so its per-turn HTTP status stays
+// absent.
 func markOpenAIWSV2PassthroughCyberPolicy(c *gin.Context, payload []byte) bool {
-	hit, code, message := upstreamopenai.DetectOpenAICyberPolicy(payload)
+	hit, code, message := upstreamopenai.DetectOpenAISafetyTerminal(payload)
 	if !hit {
 		return false
 	}

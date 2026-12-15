@@ -192,6 +192,9 @@ func (*streamReplayTestPort) ParseUsage(_ []byte, u *wire.ForwardUsage) {
 // MarkCyber performs no risk updates in unit tests.
 func (*streamReplayTestPort) MarkCyber([]byte, *wire.ForwardUsage) {}
 
+// SafetyRefusal reports no safety rejection for in-memory replay events.
+func (*streamReplayTestPort) SafetyRefusal([]byte) *SafetyRefusal { return nil }
+
 // SchedulingModel echoes model unchanged as the canonical health scheduling key.
 func (*streamReplayTestPort) SchedulingModel(model string) string { return model }
 

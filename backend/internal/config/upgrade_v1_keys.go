@@ -190,6 +190,9 @@ var v1Keys = []v1Key{
 	{Path: "gateway.max_provider_switches", Kind: kindInt, Env: []string{"GATEWAY_MAX_PROVIDER_SWITCHES", "GATEWAY_MAX_ACCOUNT_SWITCHES"}},
 	{Path: "gateway.max_provider_switches_gemini", Kind: kindInt, Env: []string{"GATEWAY_MAX_PROVIDER_SWITCHES_GEMINI", "GATEWAY_MAX_ACCOUNT_SWITCHES_GEMINI"}},
 	{Path: "gateway.max_upstream_clients", Kind: kindInt, Env: []string{"GATEWAY_MAX_UPSTREAM_CLIENTS"}},
+	// Downstream fork switch: managed recovery sets the environment variable, so the
+	// legacy environment import must carry it into upgraded documents even though no
+	// version 1 file key used this spelling.
 	{Path: "gateway.model_transient_cooldown_disabled", Kind: kindBool, Env: []string{"GATEWAY_MODEL_TRANSIENT_COOLDOWN_DISABLED"}},
 	{Path: "gateway.models_list_cache_ttl_seconds", Kind: kindInt, Env: []string{"GATEWAY_MODELS_LIST_CACHE_TTL_SECONDS"}},
 	{Path: "gateway.models_list_read_max_bytes", Kind: kindInt, Env: []string{"GATEWAY_MODELS_LIST_READ_MAX_BYTES"}},

@@ -89,6 +89,20 @@
 3. 回退边界：在线更新和安装脚本仅能回退应用二进制或镜像，不会撤销数据库迁移。上线前确认迁移向后兼容；schema 不兼容时须恢复演练过的数据库备份或发布前向修复，禁止手工删 `schema_migrations` 记录。
 4. 升级后验收：核对 `/health`、登录与 API Key 鉴权、非流式与流式网关请求、用量结算、关键后台任务和迁移表；验收完成前保留旧产物与升级前备份。各次迁移专项要求见[版本升级说明](upgrade_notes.md)。
 
+<a id="gateway_state_rollback"></a>
+### 网关三件套快照与恢复
+
+数据库迁移不可用旧二进制逆操作撤销，生产回退需要 PostgreSQL、Redis 与 `/app/data` 在同一停写点恢复：
+
+- 入口：`deploy/upgrade/gateway-state.sh snapshot --bundle <目录>` 生成 `pg-data.tar`、`redis-data.tar`、`app-data.tar`、逻辑 `pg_<db>.dump`、`SHA256SUMS` 与 `meta.txt`；`restore --bundle <目录> --confirm` 先在解包前校验 `SHA256SUMS`，通过后才停网关容器；任何校验失败都不动现有数据。
+- 顺序：停止接入与在途请求 -> snapshot -> 停旧后端 -> 由目标版本执行迁移 -> 恢复流量并抽样。回退：停写并排空 -> restore -> 换回旧二进制 -> 数据与配置核对后再放流。
+- 边界：脚本只依赖 `docker`、`tar`、`sha256sum`、`pg_isready`、`redis-cli`，不调用网关或模型，不依赖外部网络，可在模型链路不可用时本地执行；目标库不存在、bundle 非空、缺 `--confirm`、网关容器仍在运行时一律拒绝。旧目录改名为 `.pre-restore.<时间戳>` 保留现场，不覆盖。
+- 演练范围：隔离环境已验证三处漂移可回滚到同一基线（含历史保留表行数与摘要、Redis 值、配置 SHA256、迁移记录数）；真实生产 bind mount / 命名卷、容器重启策略与 Redis 持久化配置仍需在生产维护窗口单独核对。
+
+### 脚本失败传播
+
+`set -e` 只对单条命令生效：把多个 `psql -f` 用 `&&` 串起来或放在长脚本里时，中间语句失败不会中止 shell，最后一步成功仍会给出 `exit 0`。升级与回退脚本必须开启 `set -eu`、在 `psql` 上使用 `ON_ERROR_STOP=1`，并在每个外部命令后显式检查 `$?`；演练日志里的单个 `exit=0` 不能证明整条链没有失败。
+
 <a id="maintenance_execution"></a>
 ### 备份与维护执行
 

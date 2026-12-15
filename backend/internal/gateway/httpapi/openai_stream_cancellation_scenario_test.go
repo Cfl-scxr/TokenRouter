@@ -19,6 +19,10 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
+// streamAuditFailingWriter rejects every write so the attempt observes a
+// downstream write failure while upstream stays open.
+type streamAuditFailingWriter struct{ gin.ResponseWriter }
+
 // TestOpenAIStreamCompletionEndsAttemptWithoutUpstreamClose delivers a complete
 // terminal frame and then holds the upstream body open.
 // The attempt must finish from the completion frame alone, retain terminal
@@ -124,10 +128,6 @@ func TestOpenAIStreamCallerCancellationClosesBodyWithoutPenalty(t *testing.T) {
 		})
 	}
 }
-
-// streamAuditFailingWriter rejects every write so the attempt observes a
-// downstream write failure while upstream stays open.
-type streamAuditFailingWriter struct{ gin.ResponseWriter }
 
 // Write reports a closed pipe for every attempted client write.
 func (w streamAuditFailingWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }

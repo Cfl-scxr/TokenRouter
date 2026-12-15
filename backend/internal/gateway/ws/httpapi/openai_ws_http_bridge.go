@@ -845,6 +845,13 @@ func (s *OpenAIWebSocketExecutor) proxyOpenAIWSHTTPBridgeTurn(
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, openAIWSHTTPBridgeErrorBodyLimitBytes))
 		_ = resp.Body.Close()
 		gatewayhttp.MarkOpenAICyberPolicyEvent(c, respBody, resp.StatusCode, nil)
+		if hit, code, _ := upstreamopenai.DetectOpenAISafetyTerminal(respBody); hit {
+			clientError := upstreamopenai.SafetyTerminalPayload(code, true)
+			if writeErr := writeClientMessage(clientError); writeErr == nil {
+				markOpenAIWSClientVisibleFailure(c, "response.failed", clientError, 0)
+			}
+			return nil, fmt.Errorf("openai safety refusal: %s", code)
+		}
 		if resp.StatusCode == http.StatusBadRequest &&
 			upstream.ExtractErrorCode(respBody) == gatewayhttp.OpenAIInvalidEncryptedContentReason {
 			s.Lineage.MarkPayload(
@@ -1102,6 +1109,13 @@ func (s *OpenAIWebSocketExecutor) proxyOpenAIWSHTTPBridgeTurn(
 		}
 		if eventType == "error" || eventType == "response.failed" {
 			gatewayhttp.MarkOpenAICyberPolicyEvent(c, upstreamMessage, resp.StatusCode, &usage)
+		}
+		if hit, code, _ := upstreamopenai.DetectOpenAISafetyTerminal(upstreamMessage); hit {
+			clientError := upstreamopenai.SafetyTerminalPayload(code, true)
+			if writeErr := writeClientMessage(clientError); writeErr == nil {
+				markOpenAIWSClientVisibleFailure(c, "response.failed", clientError, 0)
+			}
+			return nil, fmt.Errorf("openai safety refusal: %s", code)
 		}
 		if err := openai.ValidateGIFImageOutputs(upstreamMessage); err != nil {
 			return resultWithUsage(), err

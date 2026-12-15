@@ -722,7 +722,7 @@ func ReadStreamingResponse(ctx context.Context, resp *http.Response, c *upstream
 				// Snapshot failure usage before policy recording and client trimming;
 				// the later delivery copy can lose usage while monitoring retains consumed-token evidence.
 				hasObservedUsage = wire.ParseSSEUsageBytesWithType(dataBytes, eventType, usage) || hasObservedUsage
-				if hit, code, msg := DetectOpenAICyberPolicy(dataBytes); hit {
+				if hit, code, msg := DetectOpenAISafetyTerminal(dataBytes); hit {
 					cyberHit = true
 					options.MarkCyber(CyberObservation{
 						Code:           code,

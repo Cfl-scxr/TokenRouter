@@ -266,6 +266,12 @@ func (s *PassthroughSession) Run(ctx context.Context, clientConn ClientSocket, f
 		if dialErr == nil {
 			break
 		}
+		if refusal := p.SafetyRefusal(dialResult.Body); refusal != nil {
+			writeCtx, cancel := context.WithTimeout(ctx, o.WriteTimeout)
+			defer cancel()
+			_ = clientConn.Write(writeCtx, TextFrame, refusal.Payload)
+			return p.CloseError(1008, refusal.Message, fmt.Errorf("openai safety refusal: %s", refusal.Code))
+		}
 		if p.CanRecover(ctx, dialResult, dialErr) && !agentTaskRecoveryTried {
 			agentTaskRecoveryTried = true
 			if err := p.Recover(ctx); err != nil {
@@ -625,6 +631,23 @@ func (s *PassthroughSession) Run(ctx context.Context, clientConn ClientSocket, f
 		}
 	}
 
+	// reportRefusedTurnWarning forwards a policy-rejected upstream frame to the
+	// same per-turn warning observer that ordinary relay frames reach, because a
+	// rejected frame exits before relay observation. The selected provider and
+	// turn snapshot supply attribution; the queue entry remains for AfterTurn.
+	reportRefusedTurnWarning := func(payload []byte) {
+		if hooks == nil || hooks.OnUpstreamError == nil {
+			return
+		}
+		warning := p.Warning(p.EventType(payload), payload)
+		if warning == nil {
+			return
+		}
+		turnNo := max(int(completedTurns.Load())+1, 1)
+		turnPayload := turnPayloads.Peek()
+		hooks.OnUpstreamError(turnNo, turnPayload.OriginalModel, warning.StatusCode, warning.ResponseBody, warning.Message)
+	}
+
 	relayResult, relayExit := p.RunRelay(RelayInput{
 		Ctx:                ctx,
 		ClientConn:         policyClientConn,
@@ -779,6 +802,23 @@ func (s *PassthroughSession) Run(ctx context.Context, clientConn ClientSocket, f
 			BeforeWriteClient: func(msgType int, payload []byte, wroteDownstream bool) error {
 				if msgType != TextFrame {
 					return nil
+				}
+				if refusal := p.SafetyRefusal(payload); refusal != nil {
+					// Retain the original risk evidence, then deliver only the sanitized
+					// refusal projection; the refusal never enters retry or account
+					// health handling.
+					_ = p.BeforeWrite(ctx, "", payload, wroteDownstream, handshakeHeaders)
+					// Policy rejection runs before the relay's usage and risk
+					// observation, so the rejected bytes never reach OnUpstreamEvent
+					// and OnUpstreamError. Report the same warning observation here to
+					// keep the refused turn's content-moderation evidence intact.
+					reportRefusedTurnWarning(payload)
+					writeCtx, cancel := context.WithTimeout(ctx, o.WriteTimeout)
+					defer cancel()
+					if err := clientConn.Write(writeCtx, TextFrame, refusal.Payload); err != nil {
+						return err
+					}
+					return p.CloseError(1008, refusal.Message, fmt.Errorf("openai safety refusal: %s", refusal.Code))
 				}
 				turnPayload := turnPayloads.Peek()
 				routingModel := strings.TrimSpace(turnPayload.RoutingModel)

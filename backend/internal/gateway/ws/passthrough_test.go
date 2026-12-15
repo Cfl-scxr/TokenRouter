@@ -101,6 +101,9 @@ func (*passthroughReplayTestPort) ModelAttributes(_ context.Context, _ int, _ st
 // IsLite reports false for standard Responses WebSocket test frames.
 func (*passthroughReplayTestPort) IsLite([]byte) bool { return false }
 
+// SafetyRefusal reports no safety rejection for in-memory replay frames.
+func (*passthroughReplayTestPort) SafetyRefusal([]byte) *SafetyRefusal { return nil }
+
 // NormalizeLite returns body unchanged because Lite mode is inactive in these tests.
 func (*passthroughReplayTestPort) NormalizeLite(body []byte) ([]byte, error) { return body, nil }
 

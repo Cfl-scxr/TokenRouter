@@ -1910,11 +1910,27 @@ func TestOpenAIResponsesWebSocketV2PassthroughCyberMarkIsConsumedAfterTurn(t *te
 	cancelRead()
 	require.NoError(t, err)
 	require.Equal(t, "response.failed", gjson.GetBytes(event, "type").String())
+	// The sanitized refusal projection carries only the whitelisted code and the
+	// fixed client message, so upstream diagnostic text never reaches this client.
+	require.Equal(t, "cyber_policy", gjson.GetBytes(event, "response.error.code").String())
+	require.Equal(t, "Request blocked by upstream cyber-security policy", gjson.GetBytes(event, "response.error.message").String())
+
+	// This fork terminates the refused request immediately instead of keeping the
+	// socket open for the next turn, so the close frame carries the same fixed
+	// refusal wording rather than a follow-up session-block rejection.
+	readCtx, cancelRead = context.WithTimeout(context.Background(), 3*time.Second)
+	_, _, readErr := harness.clientConn.Read(readCtx)
+	cancelRead()
+	var closeErr coderws.CloseError
+	require.ErrorAs(t, readErr, &closeErr)
+	require.Equal(t, coderws.StatusPolicyViolation, closeErr.Code)
+	require.Equal(t, "Request blocked by upstream cyber-security policy", closeErr.Reason)
 
 	require.Eventually(t, func() bool {
 		warnings := harness.moderationRepo.cyberWarningSnapshot()
 		// The warning receives gateway 502 status because the terminal WebSocket
-		// event carries no HTTP status; wait for persistence before checking session blocking.
+		// event carries no HTTP status; policy rejection happens before relay
+		// observation, so the refused turn reports it there explicitly.
 		return len(warnings) == 1 && warnings[0].WarningText == "blocked by upstream policy" &&
 			warnings[0].UpstreamStatus == http.StatusBadGateway
 	}, 3*time.Second, 10*time.Millisecond, "handler AfterTurn must call recordCyberPolicyIfMarked and write the risk-control event")
@@ -1930,20 +1946,8 @@ func TestOpenAIResponsesWebSocketV2PassthroughCyberMarkIsConsumedAfterTurn(t *te
 		return findErr == nil && matched == blockKey
 	}, 3*time.Second, 10*time.Millisecond, "handler AfterTurn must write the cyber session block table")
 
-	writeCtx, cancelWrite = context.WithTimeout(context.Background(), 3*time.Second)
-	err = harness.clientConn.Write(writeCtx, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5.4","prompt_cache_key":"cyber-session-1","input":"follow-up"}`))
-	cancelWrite()
-	require.NoError(t, err)
-
-	readCtx, cancelRead = context.WithTimeout(context.Background(), 3*time.Second)
-	_, _, err = harness.clientConn.Read(readCtx)
-	cancelRead()
-	var closeErr coderws.CloseError
-	require.ErrorAs(t, err, &closeErr)
-	require.Equal(t, coderws.StatusPolicyViolation, closeErr.Code)
-	// The blocked follow-up closes with the fixed English session-policy reason,
-	// allowing the assertion to distinguish session blocking from other admission failures.
-	require.Equal(t, "This session is blocked by the security policy. Start a new session.", closeErr.Reason)
+	// The terminated socket must not forward a second turn, so the upstream
+	// handler observes no follow-up frame before exiting.
 	// Join the handler and upstream before inspecting buffered frames so a
 	// still-running sender cannot make an absent follow-up observation appear conclusive.
 	select {

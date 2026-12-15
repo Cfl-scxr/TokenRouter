@@ -100,6 +100,11 @@ func ReadNonStreamingResponse(ctx context.Context, resp *http.Response, c *upstr
 	if err != nil {
 		return nil, err
 	}
+	// A safety refusal terminates the request even when the body also contains
+	// later success content; project it through the failed-terminal policy.
+	if refusal := FindOpenAISafetyTerminal(body); refusal != nil {
+		return nil, options.FailedTerminal(resp, mappedModel, refusal, OpenAISafetyTerminalMessage)
+	}
 	options.ObserveTier(body)
 
 	// Compatible upstreams can return SSE even when stream=false was requested;
@@ -198,6 +203,9 @@ func ReadNonStreamingResponse(ctx context.Context, resp *http.Response, c *upstr
 // original stream payloads, while image and search counts remain observations
 // from that stream.
 func ReadSSEAsJSON(ctx context.Context, resp *http.Response, c *upstream.OutputContext, options NonStreamOptions, body []byte, originalModel, mappedModel string) (*NonStreamingResult, error) {
+	if refusal := FindOpenAISafetyTerminal(body); refusal != nil {
+		return nil, options.FailedTerminal(resp, mappedModel, refusal, OpenAISafetyTerminalMessage)
+	}
 	if err := wire.ValidateGIFSSEOutputs(string(body)); err != nil {
 		return &NonStreamingResult{Usage: wire.ParseSSEUsageFromBody(string(body))}, err
 	}

@@ -165,7 +165,7 @@ func (p *OpenAIResponseOutput) PassthroughError(
 	// Record cyber_policy from the redacted upstream body for subsequent risk handling and email.
 	// The client error is rebuilt below. Cyber policy rejection is request-scoped,
 	// so skip provider health updates that could apply a temporary scheduling ban.
-	cyberHit, cyberCode, cyberMsg := openai.DetectOpenAICyberPolicy(body)
+	cyberHit, cyberCode, cyberMsg := openai.DetectOpenAISafetyTerminal(body)
 	if cyberHit {
 		MarkOpsCyberPolicy(c, moderationflow.Mark{
 			Code:           cyberCode,
@@ -173,6 +173,11 @@ func (p *OpenAIResponseOutput) PassthroughError(
 			Body:           logredact.TruncateUTF8(string(body), 4096),
 			UpstreamStatus: resp.StatusCode,
 		})
+		// A safety refusal terminates this request before provider health and is
+		// delivered as a whitelisted 403 rather than the wrapped upstream status.
+		SetOpsUpstreamError(c, resp.StatusCode, cyberMsg, "")
+		writeOpenAISafetyRefusal(c, cyberCode)
+		return fmt.Errorf("openai safety refusal: %s", cyberCode)
 	}
 
 	upstreamMsg := strings.TrimSpace(upstream.ExtractErrorMessage(body))

@@ -501,8 +501,11 @@ func TestUpgradeV2WeChatLegacyModes(t *testing.T) {
 // preventing accidental orphan fields.
 func TestUpgradeV2CurrentKeysHaveSources(t *testing.T) {
 	sources := map[string]bool{
-		"gateway.images.max_output_bytes":            true,
-		"gateway.images.response_max_bytes":          true,
+		"gateway.images.max_output_bytes":   true,
+		"gateway.images.response_max_bytes": true,
+		// Downstream fork switch carried by the legacy environment import; it has no
+		// version 1 file spelling, so it is declared here as a version-specific key.
+		"gateway.model_transient_cooldown_disabled": true,
 		"config_version":                             true,
 		"usage.export_tasks.enabled":                 true,
 		"usage.export_tasks.dir":                     true,

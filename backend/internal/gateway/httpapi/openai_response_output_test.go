@@ -3443,15 +3443,24 @@ func TestResponsesLifecycleCompatibility(t *testing.T) {
 		types      []string // expected delivered lifecycle event types
 		wantError  bool     // expected returned read failure
 		output     int      // expected observed output tokens
+		// passthroughOutput overrides output in passthrough mode, whose reader keeps
+		// consuming after a delivered completion and therefore still observes a
+		// trailing duplicate terminal.
+		passthroughOutput int
 	}{
 		{
+			// The gateway ends the attempt once a completion frame is delivered so a
+			// stalled upstream connection cannot turn success into an idle timeout.
+			// A duplicate response.done after that completion is therefore not consumed,
+			// and the delivered completion keeps its own usage totals.
 			name: "bare lifecycle followed by duplicate done",
 			body: frame("response.created", `{"object":"response","id":"resp_compat","status":"in_progress","output":[]}`) +
 				frame("response.in_progress", `{"object":"response","id":"resp_compat","status":"in_progress","output":[]}`) + delta +
 				frame("response.completed", strings.Replace(completed, `"output_tokens":9`, `"output_tokens":3`, 1)) +
 				frame("response.done", `{"type":"response.done","response":`+completed+`}`),
-			types:  []string{"response.created", "response.in_progress", "response.output_text.delta", "response.completed"},
-			output: 9,
+			types:             []string{"response.created", "response.in_progress", "response.output_text.delta", "response.completed"},
+			output:            3,
+			passthroughOutput: 9,
 		},
 		{
 			name:  "done only",
@@ -3519,7 +3528,11 @@ func TestResponsesLifecycleCompatibility(t *testing.T) {
 					require.NoError(t, err)
 				}
 				require.NotNil(t, result)
-				require.Equal(t, tt.output, result.Usage.OutputTokens)
+				wantOutput := tt.output
+				if mode == "passthrough" && tt.passthroughOutput != 0 {
+					wantOutput = tt.passthroughOutput
+				}
+				require.Equal(t, wantOutput, result.Usage.OutputTokens)
 				assertOpenAISSEFrames(t, recorder.Body.String(), tt.types)
 				// Inspect retained model, vendor and sequence fields when the delivered
 				// JSON declares completion, independently of the event-line label

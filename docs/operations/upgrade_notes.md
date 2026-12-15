@@ -16,6 +16,41 @@
 3. 由目标版本后端执行前向迁移并完成抽样验证后，再恢复外部流量。
 4. 需要撤销数据库变更的回退必须停止新版本并恢复升级前备份（含对应的 Redis、配置与前端资源）；仅回退二进制或删除迁移记录不会撤销表结构变更。
 
+<a id="fork_upgrade_from_01279"></a>
+### 本 fork 从 0.1.279 跨代升级（迁移记录 310 → 383）
+
+1. **迁移身份与计数**：
+   - `schema_migrations` 按文件名身份执行；`310` 是记录数而不是最大编号，本基线最高数字前缀只有 `273`。
+   - 生产另有一条 2026-09-04 手工应用的 `265_group_availability_probe_consecutive_failures.sql`，与官方 `265_remove_data_sharing.sql` 同号并存；必须按完整路径清单逐文件进行，不能用编号或行数推断。
+   - 演练库须先补插该条记录，并补 `group_availability_probe_states.consecutive_failures bigint NOT NULL DEFAULT 0`（表当时零行），才等价于生产起点。
+   - 目标 v0.9.2 执行完为 `383` 条记录（最高编号 `346`），二次启动幂等；生产 PostgreSQL 18.1、Redis 8.8.0 与演练同版本核对。
+2. **298 首字耗时丢失**：
+   - `298_unify_usage_performance.sql` 删除 `usage_logs.first_token_ms`、`time_to_first_token_ms`，新建 `timings`，并重建 ops 首字聚合列；不迁移任何历史值，也没有回填。
+   - 升级后 `timings` 只由新请求写入（`upstream_started_ms`、`upstream_first_event_ms`、`upstream_first_output_ms` 与 `openai_ttft_mode`），历史值无法从新结构取回，保留办法见[首字耗时历史保留](#ttft_history_preservation)。
+3. **价格结构变化**：
+   - `274` 把 `channels` 改为 `pricing_configs`；`276` 将分组 `model_pricing` 原样归档到 `platform_independent_pricing_archive(scope='group')`。
+   - `277` 归档平台配额并删除 `user_platform_quotas`；`281` 删除分组峰时、长上下文、免费 Fast 列与 `groups.model_pricing`。
+   - 只写模型名、不带单价的旧价卡不改变计费（旧版即回落目录价）；归档后分组不绑定价格配置，同样按目录价加默认设置（倍率 1、峰时关、长上下文开）结算，无需重建价卡。
+4. **回退**：恢复升级前 PostgreSQL、Redis 与 `/app/data` 快照并换回旧二进制，不要删除 `schema_migrations` 记录。真回退演练中旧二进制在恢复后的 310 条记录库上可正常启动，旧价卡、配额、历史金额与探针状态都在，旧版 `/api/v1/admin/accounts/upstream-usage/query/batch` 仍返回 200。
+5. **不可切换条件**：
+   - 迁移记录或校验和与演练清单不一致，或备份未验证可恢复。
+   - 旧字段已删却未完成首字耗时保留核对。
+   - 价格配置或凭据加密密钥与备份不匹配。
+   - 网关三处状态未在同一停写点一致恢复。
+
+<a id="ttft_history_preservation"></a>
+### 首字耗时历史保留（可选升级前步骤）
+
+`usage_logs` 历史首字耗时可由一张两列表独立保存，不依赖官方迁移路径：
+
+1. 升级前停止写入并确认排空，备份数据库，确认旧列仍存在。
+2. 在单事务内执行 `backend/scripts/preserve-usage-ttft-history.sql`：
+   - 创建 `public.wukong_usage_ttft_history(usage_log_id bigint PRIMARY KEY, first_token_ms integer NOT NULL)`。
+   - 只写入 `usage_logs.first_token_ms IS NOT NULL` 的行，逐项双向核对，冲突、缺失或差异即中断。
+   - 输出 `preserved_rows` 与 `preserved_digest`，供升级后复核。
+3. 升级后运行 `backend/scripts/verify-usage-ttft-history.sql`，比对行数与摘要；源行已清理时用 `allow_stale` 区分“历史行被清理”和“保留值被改动”。
+4. 重复执行安全（`ON CONFLICT DO NOTHING`），已插入的冲突值不会被覆盖；回退时该表随数据库快照一起恢复。清理任务按时间删除 `usage_logs`，不会删除保留表，定期核对 `allow_stale` 即可。
+
 ## 未发布与近期升级
 
 <a id="config_version_3"></a>

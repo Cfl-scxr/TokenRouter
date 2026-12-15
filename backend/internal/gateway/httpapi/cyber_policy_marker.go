@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -8,6 +9,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/gateway/moderationflow"
 	gatewayadapter "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/openai"
+	upstreamopenai "github.com/TokenFlux/TokenRouter/internal/upstream/openai"
 )
 
 // cyber_policy_marker.go retains the first upstream cyber-policy observation
@@ -36,6 +38,11 @@ const opsCyberPolicyKey = "ops_cyber_policy"
 // separate Gin operations. Consumers receive the saved pointer directly, so
 // changes to its fields also need coordination with current-turn completion.
 func MarkOpsCyberPolicy(c *gin.Context, mark moderationflow.Mark) {
+	// A refusal relayed from another gateway terminates only the current request.
+	// It is not evidence for a new local session block or account penalty.
+	if mark.Code == "session_blocked_by_cyber_policy" {
+		return
+	}
 	// Later events can carry different usage. Inspect the saved marker before
 	// storing this event so completion retains the evidence already chosen for
 	// the current turn by the serialized publisher.
@@ -84,4 +91,21 @@ func MarkOpenAICyberPolicyEvent(c *gin.Context, payload []byte, upstreamStatus i
 	}
 	MarkOpsCyberPolicy(c, *mark)
 	return true
+}
+
+// writeOpenAISafetyRefusal projects a safety refusal as the terminal client
+// outcome. The status is always 403; after stream commitment the inbound
+// protocol receives its terminal error event, otherwise the response is a JSON
+// error carrying only the whitelisted code, type and fixed message.
+func writeOpenAISafetyRefusal(c *gin.Context, code string) {
+	MarkResponseCommitted(c)
+	DefaultOpenAIErrorOutput().WriteStreamingErrorWithCode(
+		c,
+		http.StatusForbidden,
+		upstreamopenai.OpenAISafetyTerminalType(code),
+		code,
+		upstreamopenai.OpenAISafetyTerminalMessage,
+		CommittedSSE(c),
+		false,
+	)
 }

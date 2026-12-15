@@ -36,6 +36,8 @@ import (
 const (
 	OpenAIPropertyNameAboveMaxLengthCode  = "property_name_above_max_length"
 	OpenAICapacityShedRetryableClientCode = "server_error"
+	// OpenAISafetyTerminalMessage is the fixed client-visible refusal wording.
+	OpenAISafetyTerminalMessage = "Request blocked by upstream cyber-security policy"
 )
 
 // OpenAIStreamEventIsPreamble recognizes trimmed created and in-progress
@@ -419,7 +421,7 @@ func OpenAIStream403ProviderFailure(payload []byte, message string) bool {
 // check also scans payload text. This predicate neither inspects writer state
 // nor consumes retry budget; the response reader enforces those conditions.
 func OpenAIStreamFailedEventShouldFailover(payload []byte, message string) bool {
-	if hit, _, _ := DetectOpenAICyberPolicy(payload); hit {
+	if hit, _, _ := DetectOpenAISafetyTerminal(payload); hit {
 		return false
 	}
 	if IsOpenAIContextWindowError(message, payload) {
@@ -483,7 +485,7 @@ func OpenAIStreamFailedEventShouldFailover(payload []byte, message string) bool 
 // Callers enforce output-state eligibility and decide whether to hold, retry,
 // or present the error; this helper reads the evidence only.
 func OpenAIStreamErrorEventShouldFailover(payload []byte, message string) bool {
-	if hit, _, _ := DetectOpenAICyberPolicy(payload); hit {
+	if hit, _, _ := DetectOpenAISafetyTerminal(payload); hit {
 		return false
 	}
 	if IsOpenAIContextWindowError(message, payload) {
@@ -752,6 +754,11 @@ func SanitizeOpenAIResponseFailedEventForClient(payload []byte, eventType string
 	if (!isFailedEvent && eventType != "error") || len(payload) == 0 || !gjson.ValidBytes(payload) {
 		return payload, false
 	}
+	// A safety refusal is terminal for this request and its upstream diagnostics
+	// are never forwarded: only the whitelisted code/type/message reach the client.
+	if hit, code, _ := DetectOpenAISafetyTerminal(payload); hit {
+		return SafetyTerminalPayload(code, isFailedEvent), true
+	}
 	updated := payload
 	// Apply capacity-code delivery policy to both error representations before
 	// trimming failed-response echoes, since upstream can send both frames for the same failure.
@@ -810,6 +817,59 @@ func SanitizeOpenAIResponseFailedEventForClient(payload []byte, eventType string
 		updated = next
 	}
 	return updated, !bytes.Equal(updated, payload)
+}
+
+// DetectOpenAISafetyTerminal recognizes a safety refusal that terminates only
+// the current request. Both the native cyber_policy code and the relayed
+// session_blocked_by_cyber_policy code qualify; neither authorizes a new local
+// session block or account penalty. The returned message is always the fixed
+// client-safe wording, never upstream diagnostic text.
+func DetectOpenAISafetyTerminal(payload []byte) (bool, string, string) {
+	for _, path := range []string{"error.code", "response.error.code"} {
+		code := gjson.GetBytes(payload, path).String()
+		if code == "cyber_policy" || code == "session_blocked_by_cyber_policy" {
+			return true, code, OpenAISafetyTerminalMessage
+		}
+	}
+	return false, "", ""
+}
+
+// FindOpenAISafetyTerminal returns the first safety refusal inside a buffered
+// SSE body, preferring a whole-body match and then scanning data frames. A
+// refusal ends the turn even when success or tool events follow it.
+func FindOpenAISafetyTerminal(body []byte) []byte {
+	if hit, _, _ := DetectOpenAISafetyTerminal(body); hit {
+		return body
+	}
+	for line := range bytes.SplitSeq(body, []byte{'\n'}) {
+		line = bytes.TrimSpace(line)
+		if data, ok := bytes.CutPrefix(line, []byte("data:")); ok {
+			if hit, _, _ := DetectOpenAISafetyTerminal(data); hit {
+				return data
+			}
+		}
+	}
+	return nil
+}
+
+// OpenAISafetyTerminalType maps a refusal code to its client error type. A
+// relayed session block is a permission error; a native cyber refusal is an
+// invalid request.
+func OpenAISafetyTerminalType(code string) string {
+	if code == "session_blocked_by_cyber_policy" {
+		return "permission_error"
+	}
+	return "invalid_request_error"
+}
+
+// SafetyTerminalPayload builds the whitelisted refusal frame for the Responses
+// or bare-error representation without copying upstream diagnostics.
+func SafetyTerminalPayload(code string, responses bool) []byte {
+	errorJSON := `{"code":"` + code + `","type":"` + OpenAISafetyTerminalType(code) + `","message":"` + OpenAISafetyTerminalMessage + `"}`
+	if responses {
+		return []byte(`{"type":"response.failed","response":{"status":"failed","error":` + errorJSON + `}}`)
+	}
+	return []byte(`{"type":"error","error":` + errorJSON + `}`)
 }
 
 // DetectOpenAICyberPolicy matches the trimmed case-folded cyber_policy code,

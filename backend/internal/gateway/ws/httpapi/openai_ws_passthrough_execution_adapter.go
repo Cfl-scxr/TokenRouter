@@ -66,6 +66,22 @@ type wsPassthroughAdapter struct {
 	proxyURL string      // prepared upstream proxy endpoint
 }
 
+// SafetyRefusal detects an explicit upstream safety refusal at the platform
+// boundary so frame orchestration never depends on a provider implementation.
+// The returned projection carries only the sanitized client payload and close
+// reason; nil means the bytes are not a terminal safety rejection.
+func (*wsPassthroughAdapter) SafetyRefusal(body []byte) *gatewayws.SafetyRefusal {
+	hit, code, _ := openai.DetectOpenAISafetyTerminal(body)
+	if !hit {
+		return nil
+	}
+	return &gatewayws.SafetyRefusal{
+		Code:    code,
+		Message: openai.OpenAISafetyTerminalMessage,
+		Payload: openai.SafetyTerminalPayload(code, true),
+	}
+}
+
 // ModelAttributes prepares request parameters for the resolved upstream model
 // and logical turn context. ContextForTurn takes precedence when present;
 // absent request readers leave the attribute service nil, and the provider

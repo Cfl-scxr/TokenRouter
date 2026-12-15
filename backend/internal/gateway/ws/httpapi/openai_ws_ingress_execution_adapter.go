@@ -320,6 +320,16 @@ func (s *OpenAIWebSocketExecutor) executeWSIngressAdapter(
 		lease, acquireErr := pool.Acquire(acquireCtx, req)
 		acquireCancel()
 		var dialErr *openai.WSDialError
+		// An explicit upstream safety refusal is terminal for this request: retain
+		// the risk evidence, project the sanitized refusal to the client, and close
+		// without entering dial recovery, failover, or account-health handling.
+		if acquireErr != nil && errors.As(acquireErr, &dialErr) && dialErr != nil {
+			if hit, code, _ := openai.DetectOpenAISafetyTerminal(dialErr.ResponseBody); hit {
+				gatewayhttp.MarkOpenAICyberPolicyEvent(c, dialErr.ResponseBody, dialErr.StatusCode, nil)
+				_ = writeClientMessage(openai.SafetyTerminalPayload(code, true))
+				return nil, gatewayhttp.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, openai.OpenAISafetyTerminalMessage, fmt.Errorf("openai safety refusal: %s", code))
+			}
+		}
 		// Return a distinct task-invalid marker before ordinary dial policy so the
 		// core can use its single identity repair and retry this acquisition.
 		if acquireErr != nil && s.Requests.Identity.UsesAgentIdentity(ctx, provider) && errors.As(acquireErr, &dialErr) && openai.IsAgentTaskInvalidWSDialError(dialErr) && allowRecovery {

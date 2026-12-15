@@ -49,7 +49,7 @@ func (p *OpenAIResponseOutput) bufferedResponseFailure(
 	// Classification continues if event marshaling fails; the message still comes
 	// from finalResponse, while byte-based cyber detection and rules receive no payload.
 	payload, _ := json.Marshal(map[string]any{"type": "response.failed", "response": finalResponse})
-	if hit, code, msg := openai.DetectOpenAICyberPolicy(payload); hit {
+	if hit, code, msg := openai.DetectOpenAISafetyTerminal(payload); hit {
 		// Buffered cyber rejection precedes converted client content. Attach observed
 		// usage to its moderation mark before the protocol writer publishes the error.
 		// Retained moderation evidence is capped at 4096 UTF-8-safe bytes.
@@ -61,12 +61,11 @@ func (p *OpenAIResponseOutput) bufferedResponseFailure(
 			UpstreamInTok:  usage.InputTokens,
 			UpstreamOutTok: usage.OutputTokens,
 		})
-		clientMsg := msg
-		if clientMsg == "" {
-			clientMsg = "Request blocked by upstream cyber-security policy"
-		}
-		writeError(c, http.StatusBadRequest, "invalid_request_error", clientMsg)
-		return fmt.Errorf("openai cyber_policy: %s", msg)
+		// A safety refusal terminates the turn before health policy or client
+		// conversion and is delivered with the whitelisted code and fixed message.
+		MarkResponseCommitted(c)
+		writeError(c, http.StatusForbidden, openai.OpenAISafetyTerminalType(code), openai.OpenAISafetyTerminalMessage)
+		return fmt.Errorf("openai safety refusal: %s", code)
 	}
 	message := openAICompatFailedResponseMessage(finalResponse)
 	policyStatus, decision := p.ApplyStreamFailurePolicy(
