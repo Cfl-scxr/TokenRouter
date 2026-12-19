@@ -40,9 +40,17 @@ type RawResponseOptions struct {
 	NormalizeServiceTier func(string) string
 	TruncatedFailover    func(error) error
 	RecordTruncation     func(error)
-	SilentRefusal        func() error
-	CacheOutput          func([]wire.ResponsesOutput)
-	CacheEvents          func([]wire.ResponsesStreamEvent)
+	// StreamErrorFailover 处理“上游 HTTP 200 SSE 流内显式 error 帧，且尚未向
+	// 客户端写出任何语义字节”的情况：按既有 failover 预算换号，不无限重试。
+	StreamErrorFailover func(error) error
+	// RecordStreamError 把已部分下发后的流内失败记入 Ops 与账号健康观测。
+	RecordStreamError func(error)
+	// EmptyCompleted 处理没有任何输出、工具调用和用量的空终态：尚未写出时
+	// 允许换号，避免把空流记录成 0/0 成功。
+	EmptyCompleted func(string) error
+	SilentRefusal  func() error
+	CacheOutput    func([]wire.ResponsesOutput)
+	CacheEvents    func([]wire.ResponsesStreamEvent)
 }
 
 // ReadRawChatStreaming 保留当前端点独立的终态、取消与用量顺序。
@@ -304,13 +312,36 @@ func ReadCCAsResponsesStreaming(c *upstream.OutputContext, resp *http.Response, 
 	state.FunctionTools = functionTools
 	state.ToolSearchDeclared = toolSearch
 	state.NamespaceTools = namespaceTools
+
 	clientDisconnected := false
+	clientOutputStarted := false
+	// 首个语义载荷出现前先缓冲事件（包括 response.created）：空流或流内错误
+	// 尚未向客户端提交任何字节时，仍可安全切换账号，而不是伪造成功终态。
+	pendingEvents := make([]wire.ResponsesStreamEvent, 0, 16)
+	var scan CCStreamScanState
+
+	result := func() *CompatResponseResult {
+		return &CompatResponseResult{
+			RequestID:       requestID,
+			UpstreamHeaders: resp.Header,
+			Usage:           scan.Usage,
+			Model:           originalModel,
+			UpstreamModel:   upstreamModel,
+			ServiceTier:     options.NormalizeServiceTier(scan.ServiceTier),
+			ReasoningEffort: reasoningEffort,
+			ResolvedTier:    options.ResolvedServiceTier(),
+			Stream:          true,
+			Duration:        time.Since(startTime),
+			FirstTokenMs:    scan.FirstTokenMs,
+		}
+	}
 
 	writeEvents := func(events []wire.ResponsesStreamEvent) {
 		if clientDisconnected || len(events) == 0 {
 			return
 		}
 		writeStreamHeaders()
+		clientOutputStarted = true
 		for _, event := range events {
 			sse, err := bridge.ResponsesEventToSSE(event)
 			if err != nil {
@@ -332,43 +363,69 @@ func ReadCCAsResponsesStreaming(c *upstream.OutputContext, resp *http.Response, 
 		c.Writer.Flush()
 	}
 
-	scan := ScanCCStream(resp, options.CC(), "openai responses chat fallback", requestID, startTime, func(chunk *wire.ChatCompletionsChunk) {
+	emit := func(chunk *wire.ChatCompletionsChunk) {
 		events := bridge.ChatCompletionsChunkToResponsesEvents(options.Runtime, chunk, state)
 		options.CacheEvents(events)
-		writeEvents(events)
-	})
+		if clientOutputStarted {
+			writeEvents(events)
+			return
+		}
+		pendingEvents = append(pendingEvents, events...)
+		if state.HasStreamPayload() {
+			writeEvents(pendingEvents)
+			pendingEvents = pendingEvents[:0]
+		}
+	}
+
+	scan = ScanCCStream(resp, options.CC(), "openai responses chat fallback", requestID, startTime, emit)
+
+	// 客户端取消/超时不是上游故障：不补写终态，也不把账号记为失败。
+	if scan.Err != nil && (errors.Is(scan.Err, context.Canceled) || errors.Is(scan.Err, context.DeadlineExceeded)) {
+		return result(), nil
+	}
+
+	failStream := func(cause error) (*CompatResponseResult, error) {
+		if !clientOutputStarted && options.StreamErrorFailover != nil {
+			return nil, options.StreamErrorFailover(cause)
+		}
+		if clientOutputStarted && options.RecordStreamError != nil {
+			options.RecordStreamError(cause)
+		}
+		return result(), NewUpstreamStreamReadError(cause)
+	}
 
 	if scan.Err != nil {
-		return &CompatResponseResult{
-			RequestID:       requestID,
-			UpstreamHeaders: resp.Header,
-			Usage:           scan.Usage,
-			Model:           originalModel,
-			UpstreamModel:   upstreamModel,
-			ServiceTier:     options.NormalizeServiceTier(scan.ServiceTier),
-			ReasoningEffort: reasoningEffort,
-			ResolvedTier:    options.ResolvedServiceTier(),
-			Stream:          true,
-			Duration:        time.Since(startTime),
-			FirstTokenMs:    scan.FirstTokenMs,
-		}, fmt.Errorf("stream usage incomplete: %w", scan.Err)
+		return failStream(scan.Err)
+	}
+	// 干净 EOF 且没有任何终止信号（[DONE]、finish_reason、usage）属于截断，
+	// 不能收尾成 response.completed。
+	if !scan.SawDone && !scan.SawTerminal && scan.SawData {
+		return failStream(ErrOpenAIUpstreamStreamTruncated)
 	}
 	if err := state.ValidateToolCallArguments(); err != nil {
-		return &CompatResponseResult{
-			RequestID:       requestID,
-			UpstreamHeaders: resp.Header,
-			Usage:           scan.Usage,
-			Model:           originalModel,
-			UpstreamModel:   upstreamModel,
-			ServiceTier:     options.NormalizeServiceTier(scan.ServiceTier),
-			ReasoningEffort: reasoningEffort,
-			ResolvedTier:    options.ResolvedServiceTier(),
-			Stream:          true,
-			Duration:        time.Since(startTime),
-			FirstTokenMs:    scan.FirstTokenMs,
-		}, fmt.Errorf("invalid tool call arguments from upstream: %w", err)
+		// 参数不完整是上游内容错误，不是传输错误；保持不可换号返回。
+		if clientOutputStarted && options.RecordStreamError != nil {
+			options.RecordStreamError(err)
+		}
+		return result(), NewUpstreamStreamReadError(fmt.Errorf("invalid tool call arguments from upstream: %w", err))
+	}
+	// 只有角色帧、空 delta、[DONE] 等前导事件，既无输出也无用量：拒绝伪成功。
+	if state.IsEmptyTerminal() {
+		logger.L().Warn("openai responses chat fallback: upstream stream ended without output or usage",
+			zap.String("request_id", requestID),
+			zap.Bool("saw_done", scan.SawDone),
+			zap.Bool("client_output_started", clientOutputStarted),
+		)
+		if !clientOutputStarted && options.EmptyCompleted != nil {
+			return nil, options.EmptyCompleted(requestID)
+		}
+		return failStream(ErrOpenAIUpstreamEmptyCompletion)
 	}
 
+	if !clientOutputStarted && len(pendingEvents) > 0 {
+		writeEvents(pendingEvents)
+		pendingEvents = pendingEvents[:0]
+	}
 	finalEvents := bridge.FinalizeChatCompletionsResponsesStream(options.Runtime, state)
 	options.CacheEvents(finalEvents)
 	writeEvents(finalEvents)
@@ -385,19 +442,7 @@ func ReadCCAsResponsesStreaming(c *upstream.OutputContext, resp *http.Response, 
 		LogCCStreamMissingDoneSentinel("openai responses chat fallback", requestID)
 	}
 
-	return &CompatResponseResult{
-		RequestID:       requestID,
-		UpstreamHeaders: resp.Header,
-		Usage:           scan.Usage,
-		Model:           originalModel,
-		UpstreamModel:   upstreamModel,
-		ServiceTier:     options.NormalizeServiceTier(scan.ServiceTier),
-		ReasoningEffort: reasoningEffort,
-		ResolvedTier:    options.ResolvedServiceTier(),
-		Stream:          true,
-		Duration:        time.Since(startTime),
-		FirstTokenMs:    scan.FirstTokenMs,
-	}, nil
+	return result(), nil
 }
 
 // ReadCCAsMessagesBuffered 保留当前端点独立的终态、取消与用量顺序。

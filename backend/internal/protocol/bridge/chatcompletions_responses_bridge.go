@@ -1470,6 +1470,58 @@ func NewChatCompletionsToResponsesStreamState(runtime Runtime, model string) *Ch
 	}
 }
 
+// HasStreamPayload 报告当前转换状态是否已包含可交付或可计费的语义内容。
+// 角色帧、空 delta 和终止哨兵本身都不算输出；它们不能单独构成成功响应。
+func (state *ChatCompletionsToResponsesStreamState) HasStreamPayload() bool {
+	if state == nil {
+		return false
+	}
+	if state.Text.Len() > 0 || state.Reasoning.Len() > 0 {
+		return true
+	}
+	if len(state.ToolCalls) > 0 {
+		return true
+	}
+	// 只有非零用量才算可计费载荷；全 0 用量（常见于空流或上游占位）
+	// 不能证明上游产生了输出，仍应视为空终态。
+	if responsesUsageHasSignal(state.Usage) {
+		return true
+	}
+	// 显式 length 终止代表上游已按长度上限截断，是合法的 incomplete 终态，
+	// 即使没有正文也必须如实下发给客户端。
+	return state.FinishReason == "length"
+}
+
+// IsEmptyTerminal 报告流结束时是否既无可见输出、工具调用，也无用量。
+// 调用方据此拒绝把空流收尾成 response.completed。
+func (state *ChatCompletionsToResponsesStreamState) IsEmptyTerminal() bool {
+	return !state.HasStreamPayload()
+}
+
+// responsesUsageHasSignal 报告用量是否携带任何非零结算字段。
+// 全 0 用量不能证明上游产生了输出，不能单独构成成功终态。
+func responsesUsageHasSignal(usage *ResponsesUsage) bool {
+	if usage == nil {
+		return false
+	}
+	if usage.InputTokens != 0 || usage.OutputTokens != 0 || usage.TotalTokens != 0 || usage.CacheCreationInputTokens != 0 {
+		return true
+	}
+	if usage.InputTokensDetails != nil {
+		d := usage.InputTokensDetails
+		if d.CachedTokens != 0 || d.AudioTokens != 0 || d.CacheCreationTokens != 0 || d.CacheWriteTokens != 0 {
+			return true
+		}
+	}
+	if usage.OutputTokensDetails != nil {
+		d := usage.OutputTokensDetails
+		if d.ReasoningTokens != 0 || d.AudioTokens != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // ValidateToolCallArguments 在流结束前校验累积的 function-call 参数，避免
 // 截断或丢失参数的工具项以 completed 状态写入 Responses 历史。
 func (state *ChatCompletionsToResponsesStreamState) ValidateToolCallArguments() error {

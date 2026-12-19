@@ -251,6 +251,8 @@ API Key passthrough 池模式会把 `pool_mode_retry_status_codes` 命中的 HTT
 
 已有真实输出或重试耗尽后不能重放请求，SSE 与 WS HTTP bridge 会仅在客户端副本中把这两个致命码改为可重试的 `server_error`，原始事件仍用于账号策略与观测。客户端尚未收到业务输出时，池模式账号的其它瞬态流内处理错误也可在请求级预算内重试同一账号；旧版 Compact 桥接心跳注释不算业务输出，即使已提交 200 响应头，只要没有语义 SSE 载荷，最终失败仍必须追加 `response.failed`。OpenAI Responses 标准流与 passthrough 流若只收到前导事件和完全不含 output、usage、error 的 `response.completed` / `response.done`，会在尚未写出客户端业务内容时按静默拒绝切换账号，而不是记录 0/0 成功；终态含 usage、error、任一输出项，或此前已出现语义输出时均不触发该规则。
 
+`/v1/responses` 落到只声明 `openai_chat_completions` 的上游时，网关用 Chat 流补出 Responses 生命周期。这条桥接同样不能在无载荷时伪造成功：上游以 HTTP 200 在 SSE 内下发顶层 `error` 对象时，识别为 `upstream_stream_error`，`error` 字段为 `null` 或合法完成帧不误判；在尚未写出任何语义事件（正文、推理、工具参数、终止）前按既有 failover 预算换号，已写出后只记 `response.failed`，绝不补 `response.completed` 或 `[DONE]`。只有角色帧、空 delta、全 0 用量或裸 `[DONE]` 的流按 `upstream_empty_completion` 处理，未写出时换号、已写出时失败收尾。流内错误与空完成只向客户端和日志暴露稳定分类（`upstream_stream_error`、`upstream_empty_completion`、`upstream_stream_truncated`），不透出上游原始 `message`。正文、工具参数分片、`length` 截断、纯推理、客户端取消与部分下发后断流各走现有生命周期，不重复执行、不无限重试，也不改动准入、计费、健康策略与上游选择。
+
 一旦真实输出开始，网关不得重放请求或切换账号。最终错误还可命中[网关错误响应策略](gateway_error_policy.md)，但规则不会把失败结算成成功。排障应同时检查账号类型、required transport/capability、客户端限制、privacy status、模型映射、quota reset、代理/TLS 和 attempt 记录。
 
 相关文档：[网关请求生命周期](../architecture/gateway_request_lifecycle.md)、[账号调度与缓存一致性](../architecture/account_scheduling_and_cache.md)、[模型目录与市场](model_catalog_and_marketplace.md)。

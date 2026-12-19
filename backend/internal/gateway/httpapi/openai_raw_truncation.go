@@ -15,8 +15,12 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// openAIRawStreamTruncatedUpstreamMessage 是 raw CC 直转路径上游截断的 Ops 消息。
-const openAIRawStreamTruncatedUpstreamMessage = "Upstream Chat Completions stream ended before any terminal chunk"
+const (
+	// openAIRawStreamTruncatedUpstreamMessage 是 raw CC 直转路径上游截断的 Ops 消息。
+	openAIRawStreamTruncatedUpstreamMessage = "Upstream Chat Completions stream ended before any terminal chunk"
+	// openAIRawStreamErrorUpstreamMessage 是上游 HTTP 200 SSE 流内显式 error 帧的 Ops 消息。
+	openAIRawStreamErrorUpstreamMessage = "Upstream Chat Completions stream reported an error event"
+)
 
 // NewOpenAIRawTruncationFailure 处理"上游截断且尚未向客户端写出任何
 // 字节"的情况：响应头还没提交，可以透明换号重试，客户端不会看到半截流。
@@ -27,7 +31,23 @@ func NewOpenAIRawTruncationFailure(
 	cause error,
 ) *forwardcore.UpstreamFailoverError {
 	RecordOpenAIRawTruncation(c, account, upstreamRequestID, cause, "failover")
+	return newOpenAIRawStreamFailoverError(upstreamRequestID, cause)
+}
 
+// NewOpenAIRawStreamErrorFailure 处理上游 HTTP 200 SSE 流内显式 error 帧且
+// 尚未向客户端写出语义字节的情况：与截断一样按既有预算透明换号。
+// 响应体只携带安全错误类别，不包含上游原始报文。
+func NewOpenAIRawStreamErrorFailure(
+	c *gin.Context,
+	account *gatewayprovider.ExecutionAccount,
+	upstreamRequestID string,
+	cause error,
+) *forwardcore.UpstreamFailoverError {
+	RecordOpenAIRawStreamError(c, account, upstreamRequestID, cause, "failover")
+	return newOpenAIRawStreamFailoverError(upstreamRequestID, cause)
+}
+
+func newOpenAIRawStreamFailoverError(upstreamRequestID string, cause error) *forwardcore.UpstreamFailoverError {
 	headers := http.Header{}
 	if id := strings.TrimSpace(upstreamRequestID); id != "" {
 		headers.Set("x-request-id", id)
@@ -48,10 +68,37 @@ func RecordOpenAIRawTruncation(
 	cause error,
 	kind string,
 ) {
+	recordOpenAIRawStreamFailure(c, account, upstreamRequestID, openAIRawStreamTruncatedMessage(cause), kind)
+}
+
+// RecordOpenAIRawStreamError 把上游 SSE 流内显式 error 帧记入 Ops，
+// 使账号健康度和错误日志能区分“流内错误”与“传输截断”。
+func RecordOpenAIRawStreamError(
+	c *gin.Context,
+	account *gatewayprovider.ExecutionAccount,
+	upstreamRequestID string,
+	cause error,
+	kind string,
+) {
+	message := openAIRawStreamErrorUpstreamMessage
+	var streamEvent *openai.UpstreamStreamErrorEvent
+	if errors.As(cause, &streamEvent) && streamEvent.UpstreamCode() != "" {
+		// 只拼接已清洗的错误码；上游 message 永不进入 Ops 或对客响应。
+		message += " (code=" + streamEvent.UpstreamCode() + ")"
+	}
+	recordOpenAIRawStreamFailure(c, account, upstreamRequestID, message, kind)
+}
+
+func recordOpenAIRawStreamFailure(
+	c *gin.Context,
+	account *gatewayprovider.ExecutionAccount,
+	upstreamRequestID string,
+	message string,
+	kind string,
+) {
 	if c == nil {
 		return
 	}
-	message := openAIRawStreamTruncatedMessage(cause)
 	platform := capability.PlatformOpenAI
 	accountID := int64(0)
 	accountName := ""

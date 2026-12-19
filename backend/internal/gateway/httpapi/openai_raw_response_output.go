@@ -58,6 +58,15 @@ func (p *OpenAIResponseOutput) RawOptions(c *gin.Context, resp *http.Response, a
 		RecordTruncation: func(err error) {
 			RecordOpenAIRawTruncation(c, account, resp.Header.Get("x-request-id"), err, "http_error")
 		},
+		StreamErrorFailover: func(err error) error {
+			return NewOpenAIRawStreamErrorFailure(c, account, resp.Header.Get("x-request-id"), err)
+		},
+		RecordStreamError: func(err error) {
+			RecordOpenAIRawStreamError(c, account, resp.Header.Get("x-request-id"), err, "http_error")
+		},
+		EmptyCompleted: func(upstreamRequestID string) error {
+			return NewOpenAIResponsesEmptyCompletedFailoverError(c, ExecutionErrorAccount(account), upstreamRequestID)
+		},
 		SilentRefusal: func() error {
 			return NewOpenAISilentRefusalFailoverError(c, ExecutionErrorAccount(account), resp.Header.Get("x-request-id"))
 		},

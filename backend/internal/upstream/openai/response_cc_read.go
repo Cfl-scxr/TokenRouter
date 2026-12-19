@@ -13,6 +13,7 @@ import (
 
 	logger "github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	wire "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
+	"github.com/tidwall/gjson"
 	"go.uber.org/zap"
 )
 
@@ -37,9 +38,17 @@ type CCStreamScanState struct {
 	ServiceTier string
 	// SawDone 表示上游发出了 [DONE] 哨兵。
 	SawDone bool
-	// Err 为 scanner 读错误（客户端 context 取消不属于此类，会原样带出）。
-	// 非 nil 时调用方必须跳过 finalize 并返回 usage-incomplete 错误，避免
-	// 把上游截断伪装成正常收尾。
+	// SawData 表示上游至少发过一行有效 SSE data（含 [DONE]），用于区分
+	// 真正空响应与“有帧但缺少终止信号”的截断。
+	SawData bool
+	// SawTerminal 表示上游给出过 [DONE] 之外的终止信号（finish_reason 或用量）。
+	SawTerminal bool
+	// SawError 表示上游在 SSE 流内显式下发了错误对象。
+	SawError bool
+	// UpstreamErrorCode 为已清洗的上游错误码，仅用于日志和诊断。
+	UpstreamErrorCode string
+	// Err 为 scanner 读错误或流内显式错误（客户端 context 取消会原样带出）。
+	// 非 nil 时调用方必须跳过 finalize，避免把上游失败伪装成正常收尾。
 	Err error
 }
 
@@ -58,8 +67,22 @@ func ScanCCStream(resp *http.Response, options CCResponseOptions, logPrefix, req
 		if payload == "" {
 			continue
 		}
+		st.SawData = true
 		if payload == "[DONE]" {
 			st.SawDone = true
+			st.SawTerminal = true
+			break
+		}
+		// HTTP 200 的 SSE 流内错误（如 {"error":{"code":"server_busy"}}）
+		// 必须先于 chunk 反序列化识别：否则会被宽容解析成空 chunk 并吞掉。
+		if streamErr, ok := extractCCStreamErrorPayload(payload); ok {
+			st.SawError = true
+			st.UpstreamErrorCode = streamErr.code
+			st.Err = NewUpstreamStreamErrorEvent(streamErr.code)
+			logger.L().Warn(logPrefix+": upstream reported an error event inside stream",
+				zap.String("request_id", requestID),
+				zap.String("upstream_error_code", streamErr.code),
+			)
 			break
 		}
 		options.ObserveChunk([]byte(payload))
@@ -69,6 +92,7 @@ func ScanCCStream(resp *http.Response, options CCResponseOptions, logPrefix, req
 
 		if u := wire.ExtractCCStreamUsage(payload); u != nil {
 			st.Usage = *u
+			st.SawTerminal = true
 		}
 
 		var chunk wire.ChatCompletionsChunk
@@ -84,6 +108,12 @@ func ScanCCStream(resp *http.Response, options CCResponseOptions, logPrefix, req
 		if st.FirstTokenMs == nil && !wire.IsOpenAIChatUsageOnlyStreamChunk(payload) && wire.ChatChunkStartsResponsesOutput(&chunk) {
 			ms := int(time.Since(startTime).Milliseconds())
 			st.FirstTokenMs = &ms
+		}
+		for _, choice := range chunk.Choices {
+			if choice.FinishReason != nil && strings.TrimSpace(*choice.FinishReason) != "" {
+				st.SawTerminal = true
+				break
+			}
 		}
 		emit(&chunk)
 	}
@@ -132,4 +162,30 @@ func ReadCCJSONResponse(resp *http.Response, options CCResponseOptions) (*wire.C
 		usage = parsed
 	}
 	return &ccResp, usage, nil
+}
+
+// ccStreamErrorPayload 是从 SSE data 中提取出的流内错误摘要。
+type ccStreamErrorPayload struct {
+	code string
+}
+
+// extractCCStreamErrorPayload 识别 chat completions SSE 流中的顶层 error 对象。
+// 只返回错误码，绝不把上游 message 带入对客响应或日志字段。
+func extractCCStreamErrorPayload(payload string) (ccStreamErrorPayload, bool) {
+	root := gjson.Parse(payload)
+	// 只把对象形态的顶层 error 视为流内错误；"error": null、字符串或
+	// 缺省都不应误判为上游报错。
+	if errField := root.Get("error"); errField.IsObject() {
+		code := errField.Get("code").String()
+		if code == "" {
+			code = errField.Get("type").String()
+		}
+		return ccStreamErrorPayload{code: code}, true
+	}
+	// 少数兼容上游使用 {"type":"error","code":"..."} 且不带 choices。
+	if strings.EqualFold(strings.TrimSpace(root.Get("type").String()), "error") &&
+		!root.Get("choices").Exists() {
+		return ccStreamErrorPayload{code: root.Get("code").String()}, true
+	}
+	return ccStreamErrorPayload{}, false
 }
